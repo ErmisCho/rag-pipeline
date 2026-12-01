@@ -1,0 +1,27 @@
+{
+  "embedder": "ollama",
+  "fixed": {
+    "hit_at_5": 1.0,
+    "mrr": 0.975,
+    "chunk_count": 2099,
+    "mean_chunk_length": 891.5993330157218,
+    "embedding_usage": {
+      "calls": 0,
+      "texts": 0
+    }
+  },
+  "semantic": {
+    "hit_at_5": 1.0,
+    "mrr": 0.975,
+    "chunk_count": 3508,
+    "mean_chunk_length": 459.07297605473207,
+    "embedding_usage": {
+      "calls": 181,
+      "texts": 10550
+    }
+  },
+  "query_embedding_usage": {
+    "calls": 1,
+    "texts": 20
+  }
+}

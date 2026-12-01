@@ -2,10 +2,13 @@
 import argparse
 import hashlib
 import json
+import time
+from urllib.error import HTTPError
 import math
 import os
 import re
 from pathlib import Path
+from urllib.request import Request, urlopen
 
 
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -70,6 +73,33 @@ def write_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def ollama_embed(texts, task):
+    prefix = "search_query: " if task == "RETRIEVAL_QUERY" else "search_document: "
+    vectors = []
+    for start in range(0, len(texts), 64):
+        data = json.dumps({"model": "nomic-embed-text", "input": [
+            prefix + text for text in texts[start:start + 64]]}).encode("utf-8")
+        request = Request(os.environ.get("OLLAMA_URL", "http://host.docker.internal:11434").rstrip("/")
+                          + "/api/embed", data=data, headers={"Content-Type": "application/json"})
+        for attempt in range(5):  # Ollama on Windows sometimes fails with a transient socket error
+            try:
+                with urlopen(request, timeout=300) as response:
+                    batch = json.load(response)["embeddings"]
+                break
+            except HTTPError:
+                if attempt == 4:
+                    raise
+                time.sleep(5 * (attempt + 1))
+        if len(batch) != len(texts[start:start + 64]):
+            raise ValueError("Ollama returned the wrong number of embeddings")
+        for vector in batch:
+            norm = math.sqrt(sum(value * value for value in vector))
+            if not norm:
+                raise ValueError("Ollama returned a zero-length embedding")
+            vectors.append([value / norm for value in vector])
+    return vectors
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--draft-questions", action="store_true")
@@ -77,6 +107,10 @@ def main():
     args = parser.parse_args()
     import gemini
     import spark
+
+    embedder = os.environ.get("EVAL_EMBEDDER", "ollama").lower()
+    if embedder not in ("ollama", "gemini"):
+        raise ValueError("EVAL_EMBEDDER must be ollama or gemini")
 
     EVAL.mkdir(exist_ok=True)
     lake = Path(os.environ.get("LAKE", "/app/data/lake"))
@@ -116,34 +150,40 @@ def main():
         def embed(texts, task, category):
             if not texts:
                 return []
-            stats[category]["calls"] += math.ceil(len(texts) / 100)
+            stats[category]["calls"] += math.ceil(len(texts) / (64 if embedder == "ollama" else 100))
             stats[category]["texts"] += len(texts)
-            return gemini.embed(texts, task)
+            return ollama_embed(texts, task) if embedder == "ollama" else gemini.embed(texts, task)
 
-        def cached(path, video_id, texts):
+        def cached(path, video_id, texts, category="semantic"):
             cache = read_json(path, {})
             key = str(video_id)
             fingerprint = hashlib.sha256(json.dumps(
-                [os.environ.get("EMBED_MODEL", "gemini-embedding-001"), texts],
+                ["nomic-embed-text" if embedder == "ollama" else os.environ.get("EMBED_MODEL", "gemini-embedding-001"), texts],
                 ensure_ascii=False).encode("utf-8")).hexdigest()
             if key not in cache or cache[key]["fingerprint"] != fingerprint:
                 cache[key] = {"fingerprint": fingerprint,
-                              "vectors": embed(texts, "RETRIEVAL_DOCUMENT", "semantic")}
+                              "vectors": embed(texts, "RETRIEVAL_DOCUMENT", category)}
                 write_json(path, cache)
             return cache[key]["vectors"]
+
+        if embedder == "ollama":
+            vectors = cached(EVAL / f"fixed_vectors.{embedder}.json", "fixed",
+                             [row["text"] for row in fixed], "fixed")
+            for row, vector in zip(fixed, vectors):
+                row["embedding"] = vector
 
         semantic = []
         for video in videos:
             transcript = (video["transcript"] or "").strip()
             sentences = SENTENCE_END.split(transcript) if transcript else []
-            vectors = cached(EVAL / "sentence_vectors.json", video["id"], sentences)
+            vectors = cached(EVAL / f"sentence_vectors.{embedder}.json", video["id"], sentences)
             chunks = semantic_chunk(sentences, vectors)
-            embeddings = cached(EVAL / "semantic_vectors.json", video["id"], chunks)
+            embeddings = cached(EVAL / f"semantic_vectors.{embedder}.json", video["id"], chunks)
             semantic.extend({"video_id": video["id"], "text": text, "embedding": vector}
                             for text, vector in zip(chunks, embeddings))
         queries = embed([q["question"] for q in questions], "RETRIEVAL_QUERY", "queries")
         expected = [q["video_id"] for q in questions]
-        results = {}
+        results = {"embedder": embedder}
         print(f"{'index':<10} {'hit@5':>7} {'MRR':>7} {'chunks':>8} {'mean chars':>11} {'calls':>7} {'texts':>7}")
         for name, index in (("fixed", fixed), ("semantic", semantic)):
             metrics = retrieval_metrics(retrieve(index, queries), expected)
@@ -158,7 +198,7 @@ def main():
         print(f"query embeddings: {stats['queries']['calls']} calls, {stats['queries']['texts']} texts")
         write_json(EVAL / "results.json", results)
         a, b = results["fixed"], results["semantic"]
-        print(f"chunk eval: fixed hit@5 {a['hit_at_5']:.2f} MRR {a['mrr']:.2f} ({a['chunk_count']} chunks) | "
+        print(f"chunk eval ({embedder}): fixed hit@5 {a['hit_at_5']:.2f} MRR {a['mrr']:.2f} ({a['chunk_count']} chunks) | "
               f"semantic hit@5 {b['hit_at_5']:.2f} MRR {b['mrr']:.2f} ({b['chunk_count']} chunks)")
     finally:
         session.stop()
