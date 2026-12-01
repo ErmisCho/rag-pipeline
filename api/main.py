@@ -201,7 +201,8 @@ def embed_question(question: str) -> list[float]:
     from google import genai
     from google.genai import types
 
-    res = genai.Client(api_key=os.environ["GEMINI_API_KEY"]).models.embed_content(
+    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])  # keep a reference: an inline Client closes mid-call
+    res = client.models.embed_content(
         model=os.environ.get("EMBED_MODEL", "gemini-embedding-001"), contents=question,
         config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY", output_dimensionality=768))
     values = res.embeddings[0].values
