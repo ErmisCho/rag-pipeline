@@ -1,0 +1,5 @@
+# Lake data is Gist's private library: never commit it.
+data/
+.env
+data-test/
+eval/*_vectors.json

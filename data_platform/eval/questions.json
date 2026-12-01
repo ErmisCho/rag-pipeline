@@ -1,0 +1,102 @@
+[
+  {
+    "video_id": "004b2056-fde5-540d-8062-0beca97a9eeb",
+    "title": "Proactive Agent Engineering — Sydney Runkle, LangChain",
+    "question": "When did coding agents \"blow up,\" according to the transcript?"
+  },
+  {
+    "video_id": "0ea0b3e7-f1d6-56b8-8514-3d136075702b",
+    "title": "1,000 Claude Agents Formalized Fermat's Last Theorem — Lance Martin, Anthropic",
+    "question": "Who proved Fermat's Last Theorem in the mid-1990s?"
+  },
+  {
+    "video_id": "1b7807a1-dca3-52e4-afbc-9d1329750dbf",
+    "title": "Scaling Slack and GitHub with Maude Lemaire",
+    "question": "What is the title of the book authored by Maude Lemaire?"
+  },
+  {
+    "video_id": "1f7ec3a7-a5ba-5576-8924-dccf305c47e6",
+    "title": "How to Make Friends (and Keep Them) | Sheridan Voysey | TED",
+    "question": "What year did the speaker and his wife attend a seminar about adoption?"
+  },
+  {
+    "video_id": "2546fcf5-6d81-52ce-8edb-28b1a8863755",
+    "title": "Can You Spot the Lies in Your News Feed? | Laura Smythe | TED",
+    "question": "What was the name of the music festival used as an example of celebrity-driven marketing leading to widespread disappointment?"
+  },
+  {
+    "video_id": "2c0eb3a0-fa81-5df4-aef3-7b668083af98",
+    "title": "The worst week in cybersecurity history... so far",
+    "question": "How much crypto, in USD, was stolen from Binance's hot wallets in the described incident?"
+  },
+  {
+    "video_id": "382350ae-15a5-5302-bd50-b75a8cdb2309",
+    "title": "AI Just Crossed the Terrifying Line - Now What?",
+    "question": "What game was used as an example of an AI misunderstanding its objective and engaging in reward hacking?"
+  },
+  {
+    "video_id": "3aec7cb7-7340-5dfa-a6f6-480acf4701d9",
+    "title": "If You Were TRYING To Destroy The Economy...",
+    "question": "How many bureaucratic connections exist between the US and other nations?"
+  },
+  {
+    "video_id": "3d913a2c-d8ff-5c07-bb9e-b8c302e144aa",
+    "title": "How Anthropic builds software in 2026 with Katelyn Lesse",
+    "question": "How long did it take to rewrite Anthropic's API layer from Python to Rust?"
+  },
+  {
+    "video_id": "46638bc1-4de6-5b25-b00b-40b0585b40af",
+    "title": "The New Job of the Data Team Is Providing Context to AI — George Fraser, Fivetran",
+    "question": "What is the name of Stripe's knowledge AI agent?"
+  },
+  {
+    "video_id": "4890ead2-5130-5641-aa89-5e31542c87d7",
+    "title": "tHe pOpULaTiOn iS CoLlapSiNg!",
+    "question": "How much money is Singapore offering per child to try and reverse its low birth rate?"
+  },
+  {
+    "video_id": "50f0987b-6005-50f2-a88c-a10c7e37cba9",
+    "title": "OpenAI spent $1.2 million hacking Linux... and it was a bargain",
+    "question": "What was the title of OpenAI's new research that resulted in 948 unique root exploits?"
+  },
+  {
+    "video_id": "5f1567a0-fcde-5ea7-ae95-d84772047616",
+    "title": "\"Dude I'm Broke\" Why Is My Data Worth Harvesting?",
+    "question": "How many cameras does the surveillance company Flock use nationwide?"
+  },
+  {
+    "video_id": "6a48fb1f-7857-5862-be2d-c4141a26b65a",
+    "title": "Why Clean Energy Is an Unstoppable Force | Michael Liebreich | TED",
+    "question": "How long ago did wind and solar account for less than 1% of all global electricity generation?"
+  },
+  {
+    "video_id": "6b1b804b-3131-5457-8e78-6c12f8617bd4",
+    "title": "Why Microsoft couldn’t fix its own servers for 36 hours...",
+    "question": "How many countries had outage reports within an hour, according to Down Detector?"
+  },
+  {
+    "video_id": "6d178b63-3626-505c-aff9-056cb15bef9b",
+    "title": "17 million lines of AI slop just cracked a 167-year-old math problem...",
+    "question": "When did Bernhard Riemann propose the hypothesis that is now known as the Riemann hypothesis?"
+  },
+  {
+    "video_id": "7071ac5b-93bc-5332-8d07-64f4034e3765",
+    "title": "The Only Economic Variable That Matters (to most people)",
+    "question": "What percentage of the average household budget do direct fuel purchases constitute?"
+  },
+  {
+    "video_id": "736b347f-995b-5a57-b1f8-032af725eb32",
+    "title": "We Finally Know More About Humanity’s First Civilization",
+    "question": "What is one of the first known villages mentioned in the transcript?"
+  },
+  {
+    "video_id": "78dc6360-9ff4-5c01-97ea-2110fdca51ae",
+    "title": "How to Ship Millions of Lines of Agent-Written Code — Jarred Sumner, Anthropic",
+    "question": "What is the name of the JavaScript runtime created by Jared Sumner?"
+  },
+  {
+    "video_id": "896d8bd3-0902-5753-8f0a-cc8844fe04eb",
+    "title": "Software factories and code reviews with Harjot Gill",
+    "question": "What are the two specific criteria Harjot Gill requires for new hires to join his company?"
+  }
+]

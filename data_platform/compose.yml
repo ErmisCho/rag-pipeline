@@ -1,0 +1,41 @@
+# Local data platform. `docker compose run --rm bronze` loads Gist's changes;
+# `docker compose run --rm test` runs the tests against a throwaway Postgres.
+# Test library (30-video Gist on :8003): PLATFORM_DATA=./data-test GIST_NETWORK=gist-test_default docker compose run --rm bronze
+services:
+  bronze:
+    build: .
+    image: rag-data-platform:local
+    command: python bronze.py
+    env_file: .env                 # GIST_DB_PASSWORD for the read-only role (git-ignored)
+    environment:
+      GIST_JDBC_URL: jdbc:postgresql://db:5432/gist
+      GIST_DB_USER: platform_reader
+    volumes: ["${PLATFORM_DATA:-./data}:/app/data"]
+    networks: [gist]
+
+  silver:
+    image: rag-data-platform:local
+    build: .
+    command: >
+      sh -c "spark-submit --master local[*] --packages io.delta:delta-spark_2.13:4.2.0
+      --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
+      --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
+      --conf spark.ui.enabled=false
+      --class SilverVideos /opt/silver/silver-videos.jar && python silver_chunks.py"
+    volumes: ["${PLATFORM_DATA:-./data}:/app/data"]      # reads bronze, writes silver; no network needed
+
+  test:
+    image: rag-data-platform:local
+    command: pytest -q --tb=short tests
+    environment: { TEST_JDBC_URL: "jdbc:postgresql://testdb:5432/test" }
+    volumes: ["./:/app"]
+    depends_on: { testdb: { condition: service_healthy } }
+
+  testdb:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: test, POSTGRES_PASSWORD: test, POSTGRES_DB: test }
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "test"], interval: 2s, retries: 30 }
+    tmpfs: [/var/lib/postgresql/data]
+
+networks:
+  gist: { external: true, name: "${GIST_NETWORK:-gist-dev_default}" }   # Gist's compose network: reach its Postgres as db:5432
