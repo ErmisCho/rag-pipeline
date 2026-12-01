@@ -25,6 +25,7 @@ from pyspark.sql import functions as F
 
 import gemini
 import spark as spark_session
+from paths import table, model as model_path
 
 # What did I watch most in October? One query on the star schema (run with spark.sql(TOP_TOPICS_SQL, year=2026, month=10)):
 TOP_TOPICS_SQL = """
@@ -39,15 +40,15 @@ ORDER BY videos DESC
 
 
 def _read(spark, root, name):
-    return spark.read.format("delta").load(f"{root}/{name}")
+    return spark.read.format("delta").load(table("gold", name, root))
 
 
 def _exists(spark, root, name):
-    return DeltaTable.isDeltaTable(spark, f"{root}/{name}")
+    return DeltaTable.isDeltaTable(spark, table("gold", name, root))
 
 
 def _write(df, root, name, mode="append"):
-    df.write.format("delta").mode(mode).save(f"{root}/{name}")
+    df.write.format("delta").mode(mode).save(table("gold", name, root))
 
 
 def views(spark, root):
@@ -71,7 +72,7 @@ def embed_new(spark, videos, root):
         new = spark.createDataFrame([(r.id, r.rev, [float(x) for x in v]) for r, v in zip(batch, vectors)],
                                     "id string, rev long, embedding array<float>")
         if _exists(spark, root, "video_embeddings"):  # a changed video replaces its old embedding
-            (DeltaTable.forPath(spark, f"{root}/video_embeddings").alias("e").merge(new.alias("n"), "e.id = n.id")
+            (DeltaTable.forPath(spark, table("gold", "video_embeddings", root)).alias("e").merge(new.alias("n"), "e.id = n.id")
              .whenMatchedUpdateAll().whenNotMatchedInsertAll().execute())
         else:
             _write(new, root, "video_embeddings")
@@ -106,7 +107,7 @@ def retrain(spark, videos, root, k, version):
     n = emb.count()
     feats = emb.select("id", array_to_vector("embedding").alias("features"))
     model = KMeans(k=min(k, n), seed=42, featuresCol="features").fit(feats)
-    model.write().overwrite().save(f"{root}/_models/topics/v{version}")
+    model.write().overwrite().save(model_path(f"topics/v{version}", root))
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     titles = (assign(model, emb, version).join(emb.select("id", "embedding"), "id")
               .join(videos.select("id", "title"), "id").orderBy("id").collect())
@@ -119,13 +120,13 @@ def retrain(spark, videos, root, k, version):
         used.add(name)
         topics.append((version * 1000 + c, version, c, name, True, now))
     if _exists(spark, root, "dim_topic"):
-        DeltaTable.forPath(spark, f"{root}/dim_topic").update(set={"is_current": F.lit(False)})
+        DeltaTable.forPath(spark, table("gold", "dim_topic", root)).update(set={"is_current": F.lit(False)})
     _write(spark.createDataFrame(topics, "topic_key int, topic_version int, cluster_id int, name string, "
                                          "is_current boolean, trained_at timestamp"), root, "dim_topic")
     _write(spark.createDataFrame([(version, now, model.getK(), n)],
                                  "version int, trained_at timestamp, k int, n_videos long"), root, "topic_models")
     if _exists(spark, root, "fact_video_added"):  # every video moves to the new topics
-        (DeltaTable.forPath(spark, f"{root}/fact_video_added").alias("f")
+        (DeltaTable.forPath(spark, table("gold", "fact_video_added", root)).alias("f")
          .merge(assign(model, emb, version).alias("a"), "f.video_id = a.id")
          .whenMatchedUpdate(set={"topic_key": "a.topic_key"}).execute())
     return model
@@ -159,7 +160,7 @@ def run(spark: SparkSession, day: str, silver: str, root: str, k: int = 12, ever
     if retrained:
         model = retrain(spark, videos, root, k, version)
     else:
-        model = KMeansModel.load(f"{root}/_models/topics/v{version}")
+        model = KMeansModel.load(model_path(f"topics/v{version}", root))
 
     build_dims(spark, videos, root)
     key = int(day.replace("-", ""))
@@ -170,25 +171,32 @@ def run(spark: SparkSession, day: str, silver: str, root: str, k: int = 12, ever
                     F.lit(key).alias("date_key"), channel_key(F.col("channel")).alias("channel_key"), "topic_key",
                     "duration_seconds", "is_short", F.col("listened_at").isNotNull().alias("listened")))
     if _exists(spark, root, "fact_video_added"):
-        fact.write.format("delta").mode("overwrite").option("replaceWhere", f"date_key = {key}").save(f"{root}/fact_video_added")
+        fact.write.format("delta").mode("overwrite").option("replaceWhere", f"date_key = {key}").save(table("gold", "fact_video_added", root))
     else:
         _write(fact, root, "fact_video_added")
     facts = _read(spark, root, "fact_video_added").filter(F.col("date_key") == key).count()
     return f"gold: date {day}, facts {facts}, topics v{version} (retrained: {'yes' if retrained else 'no'}), videos embedded {embedded}"
 
 
-if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--date", default=(datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d"))
-    ap.add_argument("--all", action="store_true", help="run every created_at day found in silver")
-    args = ap.parse_args()
-    silver = os.environ.get("SILVER_VIDEOS", "/app/data/lake/silver/videos")
+def main(s, date=None, all_days=False):
+    silver = os.environ.get("SILVER_VIDEOS", table("silver", "videos"))
     root = os.environ.get("GOLD", "/app/data/lake/gold")
     k, every = int(os.environ.get("TOPIC_K", 12)), int(os.environ.get("TOPIC_RETRAIN_EVERY", 30))
-    s = spark_session.session("gold")
-    days = [args.date]
-    if args.all:
+    days = [date or (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")]
+    if all_days:
         days = [r[0] for r in s.read.format("delta").load(silver)
                 .select(F.date_format(F.to_date("created_at"), "yyyy-MM-dd")).distinct().orderBy(1).collect()]
     for d in days:
         print(run(s, d, silver, root, k, every))
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--date")
+    ap.add_argument("--all", action="store_true", help="run every created_at day found in silver")
+    args = ap.parse_args()
+    s = spark_session.session("gold")
+    try:
+        main(s, args.date, args.all)
+    finally:
+        s.stop()

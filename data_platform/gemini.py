@@ -13,16 +13,22 @@ DIM = 768  # Pinecone index and KMeans both use this size
 
 
 def secret(name):
-    # Local .env today; on day 5 this reads Azure Key Vault in Fabric. No other code reads keys.
-    value = os.environ.get(name)
+    if os.environ.get("KEY_VAULT_URL"):
+        import notebookutils
+        value = notebookutils.credentials.getSecret(
+            os.environ["KEY_VAULT_URL"], name.replace("_", "-"))
+    else:
+        value = os.environ.get(name)
     if not value:
         raise RuntimeError(f"{name} is not set")
     return value
 
 
 def _keys():
-    # The same key pool Gist uses (GEMINI_API_KEYS, comma-separated); a single GEMINI_API_KEY also works.
-    pool = os.environ.get("GEMINI_API_KEYS") or secret("GEMINI_API_KEY")
+    if os.environ.get("KEY_VAULT_URL"):
+        pool = secret("GEMINI_API_KEYS")
+    else:
+        pool = secret("GEMINI_API_KEYS" if os.environ.get("GEMINI_API_KEYS") else "GEMINI_API_KEY")
     return [k.strip() for k in pool.split(",") if k.strip()]
 
 

@@ -11,6 +11,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 import spark as spark_session
+from paths import table
 
 # Explicit columns = a contract with Gist. A new Gist column is ignored until we add it here;
 # a renamed one fails the run loudly instead of silently landing as nulls.
@@ -59,10 +60,16 @@ def run(spark: SparkSession, jdbc_url: str, user: str, password: str, path: str)
     return append_new(spark, read_changes(spark, jdbc_url, user, password, start), path)
 
 
-if __name__ == "__main__":
-    s = spark_session.session("bronze")
-    path = os.environ.get("BRONZE_VIDEOS", "/app/data/lake/bronze/videos")
+def main(s):
+    path = os.environ.get("BRONZE_VIDEOS", table("bronze", "videos"))
     added = run(s, os.environ["GIST_JDBC_URL"], os.environ["GIST_DB_USER"], os.environ["GIST_DB_PASSWORD"], path)
     total = s.read.format("delta").load(path).count() if DeltaTable.isDeltaTable(s, path) else 0
     print(f"bronze.videos: appended {added}, total {total}")
-    s.stop()
+
+
+if __name__ == "__main__":
+    s = spark_session.session("bronze")
+    try:
+        main(s)
+    finally:
+        s.stop()

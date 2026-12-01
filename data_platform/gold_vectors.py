@@ -16,6 +16,7 @@ from pyspark.sql.types import ArrayType, FloatType, StructField, StructType
 
 import gemini
 import spark as spark_session
+from paths import table
 
 INDEX = "gist-videos"
 BATCH = 100  # one Gemini call per step; the free tier allows ~1000 texts/day, so a 429 must keep earlier batches
@@ -113,10 +114,16 @@ def run(spark, chunks_path, videos_path, out_path, pc=None, resync=False):
     return len(rows), len(removed), total
 
 
-if __name__ == "__main__":
+def main(s, resync=False):
     lake = os.environ.get("LAKE", "/app/data/lake")
-    key = os.environ.get("PINECONE_API_KEY")
+    key = gemini.secret("PINECONE_API_KEY") if os.environ.get("KEY_VAULT_URL") or os.environ.get("PINECONE_API_KEY") else None
+    run(s, table("silver", "chunks", f"{lake}/silver"), table("silver", "videos", f"{lake}/silver"),
+        table("gold", "chunk_embeddings", f"{lake}/gold"), Pinecone(key) if key else None, resync=resync)
+
+
+if __name__ == "__main__":
     s = spark_session.session("gold_vectors")
-    run(s, f"{lake}/silver/chunks", f"{lake}/silver/videos", f"{lake}/gold/chunk_embeddings",
-        Pinecone(key) if key else None, resync="--resync" in sys.argv)
-    s.stop()
+    try:
+        main(s, resync="--resync" in sys.argv)
+    finally:
+        s.stop()

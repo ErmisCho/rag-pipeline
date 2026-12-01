@@ -15,6 +15,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import ArrayType, StringType
 
 import spark as spark_session
+from paths import table
 
 SIZE = 1000
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -71,13 +72,19 @@ def build(spark: SparkSession, videos_path: str, chunks_path: str) -> tuple[int,
     return spark.read.format("delta").load(chunks_path).count(), videos.count()
 
 
-if __name__ == "__main__":
-    videos_path = os.environ.get("SILVER_VIDEOS", "/app/data/lake/silver/videos")
-    chunks_path = os.environ.get("SILVER_CHUNKS", "/app/data/lake/silver/chunks")
-    s = spark_session.session("silver_chunks")
+def main(s):
+    videos_path = os.environ.get("SILVER_VIDEOS", table("silver", "videos"))
+    chunks_path = os.environ.get("SILVER_CHUNKS", table("silver", "chunks"))
     if not DeltaTable.isDeltaTable(s, videos_path):
         print(f"silver.videos not found at {videos_path}; run the Scala silver job first")
         sys.exit(1)
     n, v = build(s, videos_path, chunks_path)
     print(f"silver.chunks: {n} chunks from {v} videos")
-    s.stop()
+
+
+if __name__ == "__main__":
+    s = spark_session.session("silver_chunks")
+    try:
+        main(s)
+    finally:
+        s.stop()
