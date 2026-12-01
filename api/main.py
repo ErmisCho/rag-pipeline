@@ -30,6 +30,8 @@ from .schemas import (
     JobStatusResponse,
     SearchRequest,
     SearchResponse,
+    VideoHit,
+    VideoSearchRequest,
 )
 
 request_id_var = contextvars.ContextVar("request_id", default="-")
@@ -192,6 +194,41 @@ async def search(payload: SearchRequest):
             )
         )
     return SearchResponse(results=citations)
+
+
+def embed_question(question: str) -> list[float]:
+    # Same model, 768 dims, RETRIEVAL_QUERY and unit length as data_platform/gemini.py embeds the chunks.
+    from google import genai
+    from google.genai import types
+
+    res = genai.Client(api_key=os.environ["GEMINI_API_KEY"]).models.embed_content(
+        model=os.environ.get("EMBED_MODEL", "gemini-embedding-001"), contents=question,
+        config=types.EmbedContentConfig(task_type="RETRIEVAL_QUERY", output_dimensionality=768))
+    values = res.embeddings[0].values
+    norm = sum(v * v for v in values) ** 0.5 or 1.0  # below 3072 dims Gemini vectors aren't normalised
+    return [v / norm for v in values]
+
+
+def video_index():
+    # PINECONE_HOST points at Pinecone Local; unset means the real index is looked up by name.
+    from pinecone import Pinecone
+
+    pc = Pinecone(api_key=os.environ["PINECONE_API_KEY"])
+    return pc.Index(host=os.environ.get("PINECONE_HOST") or pc.describe_index("gist-videos").host)
+
+
+@app.post("/videos/search", response_model=List[VideoHit])
+async def videos_search(payload: VideoSearchRequest):
+    if not os.environ.get("PINECONE_API_KEY"):
+        raise HTTPException(status_code=503, detail="PINECONE_API_KEY is not set")
+    try:
+        res = video_index().query(vector=embed_question(payload.question), top_k=payload.top_k, include_metadata=True)
+    except Exception:
+        logger.exception("stage=videos_search error=internal")
+        raise HTTPException(status_code=500, detail="video search failed")
+    return [VideoHit(video_id=m.metadata["video_id"], title=m.metadata["title"], channel=m.metadata["channel"],
+                     chunk_no=int(m.metadata["chunk_no"]), score=m.score, snippet=m.metadata["text"][:300])
+            for m in res.matches]
 
 
 @app.post("/ask", response_model=AskResponse)
