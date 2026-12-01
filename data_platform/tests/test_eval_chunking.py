@@ -29,7 +29,7 @@ def test_ollama_embedding_batches_prefixes_and_normalizes(monkeypatch):
 
     requests = []
 
-    def urlopen(request):
+    def urlopen(request, **kwargs):
         payload = json.loads(request.data)
         requests.append((request.full_url, payload))
         return io.BytesIO(json.dumps({"embeddings": [[3, 4]] * len(payload["input"])}).encode())
