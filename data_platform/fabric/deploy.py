@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, quote_plus, urlencode
 from urllib.request import Request, urlopen
 
 FABRIC_HOST = "https://api.fabric.microsoft.com"
@@ -18,6 +18,29 @@ PUBLISH_TIMEOUT = 40 * 60
 ACTIVE_STATES = {"Running", "Waiting", "Cancelling"}
 FAILED_STATES = {"Failed", "Cancelled"}
 MANAGED_LIBRARY = re.compile(r"gist_platform-\d+\.\d+\.\d+-py3-none-any\.whl|silver-videos(?:-\d+\.\d+\.\d+)?\.jar")
+
+
+def _http_error_details(req, error, headers):
+    if not isinstance(error, dict):
+        return ""
+    aad = req.host == "login.microsoftonline.com"
+    fields = ("error", "error_description") if aad else ("errorCode", "message", "moreDetails")
+    details = {key: error[key] for key in fields if key in error}
+    if not aad and headers:
+        request_id = headers.get("x-ms-request-id") or headers.get("RequestId")
+        if request_id:
+            details["requestId"] = request_id
+    if not details:
+        return ""
+
+    diagnostic = json.dumps(details)
+    credentials = [req.get_header("Authorization", "").removeprefix("Bearer "), os.environ.get("FABRIC_CLIENT_SECRET")]
+    if aad and req.data:
+        credentials.extend(parse_qs(req.data.decode(errors="replace")).get("client_secret", []))
+    for credential in filter(None, credentials):
+        for value in (credential, quote(credential, safe=""), quote_plus(credential)):
+            diagnostic = diagnostic.replace(json.dumps(value)[1:-1], "[redacted]")
+    return f" {diagnostic}"
 
 
 def request(method, url, *, headers=None, data=None, deadline=None):
@@ -32,12 +55,16 @@ def request(method, url, *, headers=None, data=None, deadline=None):
                 return json.loads(body) if body else {}, response.headers
         except HTTPError as exc:
             with exc:
-                if method == "GET" and exc.code == 404 and "/libraries?" in url:
-                    error = json.loads(exc.read())
-                    if error.get("errorCode") == "EnvironmentLibrariesNotFound":
-                        return {"libraries": []}, exc.headers
                 if exc.code != 429 or attempt == 3:
-                    raise RuntimeError(f"{method} failed with HTTP {exc.code}") from None
+                    try:
+                        error = json.loads(exc.read())
+                    except (ValueError, OSError):
+                        error = None
+                    if (method == "GET" and exc.code == 404 and "/libraries?" in url
+                            and isinstance(error, dict) and error.get("errorCode") == "EnvironmentLibrariesNotFound"):
+                        return {"libraries": []}, exc.headers
+                    details = _http_error_details(req, error, exc.headers)
+                    raise RuntimeError(f"{method} failed with HTTP {exc.code}{details}") from None
                 delay = int(exc.headers.get("Retry-After", "5"))
             if deadline is not None and time.monotonic() + delay >= deadline:
                 raise TimeoutError
