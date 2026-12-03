@@ -237,3 +237,27 @@ def test_crawl_enqueues_job(monkeypatch):
         "updated_at": "2026-03-10T11:00:00+00:00",
         "error": None,
     }
+
+
+def test_videos_search_embeds_question_and_maps_matches(monkeypatch):
+    from types import SimpleNamespace as NS
+
+    meta = {"video_id": "v1", "title": "Spark intro", "channel": "ch", "chunk_no": 3.0, "text": "x" * 500}
+    seen = {}
+
+    class FakeIndex:
+        def query(self, vector, top_k, include_metadata):
+            seen.update(vector=vector, top_k=top_k)
+            return NS(matches=[NS(metadata=meta, score=0.9)])
+
+    monkeypatch.setenv("PINECONE_API_KEY", "k")
+    monkeypatch.setattr(api_main, "embed_question", lambda q: [1.0, 0.0])
+    monkeypatch.setattr(api_main, "video_index", lambda: FakeIndex())
+
+    response = TestClient(api_main.app).post("/videos/search", json={"question": "spark?", "top_k": 2})
+
+    assert response.status_code == 200
+    assert seen == {"vector": [1.0, 0.0], "top_k": 2}
+    hit = response.json()[0]
+    assert (hit["video_id"], hit["title"], hit["chunk_no"], hit["score"]) == ("v1", "Spark intro", 3, 0.9)
+    assert len(hit["snippet"]) == 300

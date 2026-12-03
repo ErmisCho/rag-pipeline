@@ -32,6 +32,20 @@ class SearchRequest(BaseModel):
     top_k: int = Field(10, ge=1, le=50)
 
 
+class VideoSearchRequest(BaseModel):
+    question: str = Field(..., min_length=1)
+    top_k: int = Field(8, ge=1, le=50)
+
+
+class VideoHit(BaseModel):
+    video_id: str
+    title: str
+    channel: str
+    chunk_no: int
+    score: float
+    snippet: str
+
+
 class Citation(BaseModel):
     doc_id: str
     chunk_id: Union[str, int]
