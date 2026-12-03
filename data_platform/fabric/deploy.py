@@ -96,18 +96,33 @@ def managed_names(names):
 
 
 def wait_for_publish(environment, headers, publish, publish_headers, deadline):
-    target = publish.get("publishDetails", {}).get("targetVersion")
     try:
         host = urlsplit(publish_headers.get("Location", "")).hostname
     except ValueError:
         host = None
     if host:
         print(f"Fabric publish Location host is {host}", flush=True)
+    op_id = publish_headers.get("x-ms-operation-id")
+    poll_url = f"{API}/operations/{quote(op_id, safe='')}" if op_id else environment
+    target = None if op_id else publish.get("publishDetails", {}).get("targetVersion")
     started = False
 
     while time.monotonic() < deadline:
         time.sleep(max(0, min(POLL_SECONDS, deadline - time.monotonic())))
-        item, _ = request("GET", environment, headers=headers, deadline=deadline)
+        item, _ = request("GET", poll_url, headers=headers, deadline=deadline)
+        if op_id:
+            status = item.get("status")
+            if status == "Succeeded":
+                print("Publish succeeded.")
+                return
+            if status in {"Failed", "Undefined"}:
+                error = item.get("error")
+                diagnostic = ""
+                if isinstance(error, dict):
+                    details = {key: error[key] for key in ("errorCode", "message") if key in error}
+                    diagnostic = _http_error_details(Request(poll_url, headers=headers), details, None)
+                raise RuntimeError(f"Publish {status}{diagnostic}")
+            continue
         details = item["properties"]["publishDetails"]
         state = details["state"]
         started = started or state in ACTIVE_STATES

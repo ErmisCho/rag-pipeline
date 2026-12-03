@@ -162,6 +162,50 @@ def test_publish_waits_for_target_version(deployment):
     ) == 0
 
 
+def test_publish_operation_succeeds_on_first_poll(deployment, monkeypatch, capsys):
+    _, calls, sleeps = deployment
+    operation = f"{deploy.API}/operations/new%2Fpublish"
+    headers = {"Authorization": "Bearer token"}
+    deadline = 2 * deploy.POLL_SECONDS
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if url == operation:
+            return {"status": "Succeeded"}, {}
+        assert url == ENVIRONMENT
+        return environment("Success"), {}
+
+    monkeypatch.setattr(deploy, "request", fake_request)
+    deploy.wait_for_publish(ENVIRONMENT, headers, {}, {
+        "x-ms-operation-id": "new/publish",
+        "Location": "https://regional.fabric.microsoft.com/operations/new-publish?code=private",
+    }, deadline)
+
+    assert calls == [("GET", operation, {"headers": headers, "deadline": deadline})]
+    assert sleeps == [deploy.POLL_SECONDS]
+    assert capsys.readouterr().out.splitlines() == [
+        "Fabric publish Location host is regional.fabric.microsoft.com",
+        "Publish succeeded.",
+    ]
+
+
+def test_failed_publish_operation_raises_runtime_error(deployment, monkeypatch):
+    token = "private-bearer-token"
+
+    def fake_request(method, url, **kwargs):
+        assert (method, url) == ("GET", f"{deploy.API}/operations/new-publish")
+        return {"status": "Failed", "error": {
+            "errorCode": "PublishError",
+            "message": f"Rejected Bearer {token}",
+        }}, {}
+
+    monkeypatch.setattr(deploy, "request", fake_request)
+    with pytest.raises(RuntimeError, match=r"Publish Failed.*PublishError.*Rejected Bearer \[redacted\]") as exc:
+        deploy.wait_for_publish(ENVIRONMENT, {"Authorization": f"Bearer {token}"}, {},
+                                {"x-ms-operation-id": "new-publish"}, deploy.PUBLISH_TIMEOUT)
+    assert token not in str(exc.value)
+
+
 def test_deploy_uses_oidc_when_client_secret_is_empty(deployment, monkeypatch, capsys):
     run, calls, _ = deployment
     oidc_url = "https://oidc.example/token?api-version=1"
