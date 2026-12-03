@@ -29,15 +29,15 @@ pipeline on that data in rag-pipeline. That gives a real dataset and a real reas
 - **Spark (PySpark / Scala):** processes data spread across many machines. The job ad wants both languages.
 - **Delta Lake:** tables stored as files, with safe updates (`MERGE`), so a re-run never duplicates data.
 - **Airflow:** a scheduler. "Run bronze, then silver, then gold every day, and retry if a step fails."
-- **Microsoft Fabric:** Microsoft's cloud data platform. Spark, Delta tables and Power BI in one place, with
-  a free 60-day trial.
+- **Microsoft Fabric:** Microsoft's cloud data platform. Spark, Delta tables and Power BI in one place.
+  The demo runs on F2 capacity in France Central.
 - **Power BI:** Microsoft's dashboard tool, used a lot by clients.
 
 **Why these choices**
 - **Why not Spark inside Gist?** I measured: all 320 summaries fit in one AI request. Gist doesn't need it.
   Measuring first and then choosing is the point.
 - **Why rag-pipeline?** Gist stays simple, and the platform takes over only when the data grows.
-- **Why Fabric?** One free trial covers Spark (Python and Scala), Delta, Power BI and Fabric itself.
+- **Why Fabric?** One capacity covers Spark (Python and Scala), Delta and Power BI.
   Databricks Free Edition has no Scala and no Power BI.
 - **Why batch first, Kafka last?** A daily run is enough for video summaries. Streaming adds risk in a
   one-week build, so I explain it in the talk instead.
@@ -92,7 +92,7 @@ flowchart LR
         DOC --> PC
     end
 
-    subgraph PLAT["rag-pipeline/platform (new)"]
+    subgraph PLAT["rag-pipeline/data_platform (local)"]
         B["Day 1 BRONZE<br/>PySpark JDBC read<br/>→ Delta table"]
         S["Day 2 SILVER<br/>clean, chunk (PySpark)<br/>dedupe (Scala Spark)<br/>Delta MERGE + checks"]
         G["Day 3 GOLD<br/>analytics tables<br/>+ Gemini embeddings"]
@@ -101,23 +101,24 @@ flowchart LR
         AF -. runs .-> B & S & G
     end
 
-    subgraph FAB["Day 5 Microsoft Fabric (60-day free trial)"]
-        NB["Same notebooks<br/>Spark Python + Scala"]
+    subgraph FAB["Microsoft Fabric (F2, France Central)"]
+        CP["Copy: full bronze snapshot"]
+        NB["Sequential notebooks<br/>Spark Python + Scala"]
         OL[("OneLake<br/>Delta tables")]
-        PBI["Power BI report<br/>interest profile"]
-        NB --> OL --> PBI
+        PBI["Power BI report<br/>gist_learning"]
+        CP --> NB --> OL --> PBI
     end
 
     ABOUT["Day 5 'Ask about me' (#79)"]
     KF["Optional: Kafka<br/>'video summarized' events"]
 
-    PG -- "only new/changed rows" --> B
+    PG -- "revision watermark" --> B
+    PG -- "full snapshot" --> CP
     G -- vectors --> PC
+    NB -- vectors --> PC
     PC -- "search()" --> ABOUT
-    G -- tables --> ABOUT
     ABOUT --> ASK
     API -. events .-> KF -. stream .-> B
-    G -- "same code, cloud run" --> NB
 
     classDef exists fill:#e0e0e0,stroke:#757575,color:#000
     classDef bronze fill:#cd7f32,stroke:#8b5a2b,color:#fff
@@ -145,17 +146,17 @@ green = day 5 (Fabric, Power BI, Ask about me) · dashed = optional. (The diagra
 | Where | Use | Why | Not this, because |
 |---|---|---|---|
 | Processing | **PySpark** | Named in the job ad. The same code runs on Databricks and Fabric. | **pandas / DuckDB:** honestly fast enough at 320 videos, but single-machine with no path to a cluster. I say this in the talk. |
-| One silver job | **Spark in Scala** (dedupe) | The job ad asks for Python *and* Scala. Typed Datasets catch schema mistakes when the code compiles, not when it runs. Fabric runs Scala notebooks. | **Everything in Python:** simpler, but doesn't show Scala. **Databricks Free Edition:** can't run Scala at all. |
+| One silver job | **Spark in Scala** (clean, dedupe, validate, merge) | Typed `VideoFields` keep the quality rules small and testable. Fabric runs the same Scala job. | **Everything in Python:** simpler, but doesn't show Scala. |
 | Storage | **Delta Lake** | `MERGE` makes re-runs safe. It enforces the schema and keeps old versions (time travel). It's the native format of Databricks and Fabric. | **Plain Parquet:** no `MERGE` and no transactions. **Iceberg:** equally good, but Delta is what both platforms in the ad use natively. |
-| Ingestion | **JDBC read + `updated_at` watermark** | Simple loading of only new or changed rows, enough for a daily batch. | **CDC with Debezium:** row-level change streams are overkill for one database and a daily run. |
-| Data quality | **Delta CHECK constraints + PySpark assertions** | A handful of rules, no new dependency. | **Great Expectations:** a large framework for about 5 rules. |
-| Orchestration | **Airflow** | In the job ad. Retries, backfills and a UI. Common in client projects. | **cron:** no retries, backfill or visibility. **Dagster / Prefect:** good, but less common at clients. |
+| Ingestion | **Local JDBC + `rev` watermark and overlap. Fabric Copy + full snapshot overwrite.** | Incremental reads preserve observed revisions locally. The small Fabric source is cheap to copy in full. | **CDC with Debezium:** row-level change streams are overkill for one database and a daily run. |
+| Data quality | **Typed Scala rules and a rejected-rows table** | Good rows keep flowing while bad rows retain a reason for review. | **Great Expectations:** a large framework for a handful of rules. |
+| Orchestration | **Airflow locally, Fabric Data Pipeline in the cloud** | Airflow schedules the daily Docker jobs and shows their logs. Fabric runs Copy and the notebooks in order. | **cron:** lacks task dependencies and run history out of the box. |
 | Embeddings | **Gemini embeddings** (Ollama when offline) | Already used in rag-pipeline, and the free tier is enough. | **OpenAI:** another paid account for no gain. |
 | Vector store | **Pinecone** | Already in rag-pipeline, managed, your earlier choice. | **pgvector:** would also work, but it would put load on Gist's database, which should stay simple. |
-| Dashboard | **Power BI** (in Fabric) | Named in the job ad. Reads the gold Delta tables in OneLake directly. Desktop is free, and sharing is included in the Fabric trial. | **Streamlit:** already in rag-pipeline, but clients ask for Power BI. **Superset:** another server to run. |
+| Dashboard | **Power BI Direct Lake** (in Fabric) | Reads the Gold Delta tables in OneLake directly. | **Streamlit:** already in rag-pipeline, but clients ask for Power BI. **Superset:** another server to run. |
 | Runtime | **Docker Compose** | Spark on Windows is painful, and one command starts everything. | **Local install:** breaks across machines. |
 | Streaming (optional) | **Kafka** | A replayable log that Spark Structured Streaming reads natively. In the ad. | **RabbitMQ (already there):** deletes messages once read, so you can't replay or re-process them. |
-| Cloud | **Microsoft Fabric** (60-day trial, then the smallest paid capacity, F2, which can be paused) | One free trial covers Spark (Python and Scala), Delta in OneLake and Power BI. No credit card needed. | **Databricks Free Edition:** free forever, but no Scala and no Power BI, and not for commercial use. **Snowflake:** a 30-day trial ($400 credit) and a third platform. Both get mentioned in the talk as "same Delta and Spark code". |
+| Cloud | **Microsoft Fabric F2** (France Central) | One capacity runs Spark, stores Delta tables in OneLake and serves Power BI. Pause the capacity when idle. | **Separate Spark and BI services:** more setup for this demo. |
 
 ---
 
@@ -165,11 +166,11 @@ Each day has a "done when" test. If it isn't met, the day isn't done.
 
 | Day | Build | Done when |
 |---|---|---|
-| 1 | **Bronze.** Set up `platform/` in rag-pipeline. A PySpark job copies videos, transcripts and summaries from Gist's Postgres into Delta tables, loading only rows changed since the last run. | Running it twice gives the same row count. A test proves it. |
-| 2 | **Silver.** Clean the text, enforce the schema and split into chunks in PySpark. Remove duplicates in a **Scala** Spark job. Data-quality checks fail the run loudly. Writes use `MERGE`. | Re-running a day creates no duplicates. A bad row stops the run with a clear message. |
+| 1 | **Bronze.** Set up `data_platform/` in rag-pipeline. A PySpark job copies videos, transcripts and summaries from Gist's Postgres into Delta tables, loading unseen revisions. | Running it twice gives the same row count. A test proves it. |
+| 2 | **Silver.** Clean, dedupe and validate in a **Scala** Spark job that writes with `MERGE`. Split transcripts into chunks in PySpark. | Rerunning creates no duplicates. Bad rows are quarantined with a reason while good rows continue. |
 | 3 | **Gold.** (a) Analytics: videos per channel and topic per week, plus an "interest profile" over time. (b) A chunk + embedding table. | You can answer "what did I watch most in October?" with one SQL query. |
-| 4 | **Airflow.** A DAG runs bronze, silver, gold daily, with a backfill for past days. pytest runs on local Spark. Everything starts with one `docker compose` command. | The DAG runs green in the Airflow UI. All tests pass. |
-| 5 | **Cloud + payoff.** Start the Fabric trial. Run the same notebooks there (Python and Scala) into OneLake Delta tables. Build a **Power BI** report on the gold tables. Gist's "Ask about me" uses the platform when it's configured. *If time allows:* Kafka. | The pipeline runs in Fabric, the Power BI report shows the interest profile, and a question in Gist cites videos found through the platform. |
+| 4 | **Airflow.** A DAG runs Bronze through Gold vectors daily. Gold resumes from its own watermark on every run. pytest runs on local Spark in Compose. | The DAG runs green in the Airflow UI. All tests pass. |
+| 5 | **Cloud + payoff.** Run the same Silver and Gold jobs on Fabric F2, writing OneLake Delta tables. Build a **Power BI** report on the Gold tables. Gist's "Ask about me" uses the platform when it's configured. | The pipeline runs in Fabric, the Power BI report shows video counts and watch time, and a question in Gist cites videos found through the platform. |
 | 6 | **Demo prep.** README with an architecture diagram, plus what, why and how. A 5-minute demo script. A recorded backup video. | The demo runs start to finish in under 5 minutes, twice in a row. |
 | 7 | **Practice.** Mock questions on Spark, Delta, medallion, batch vs. streaming, and the project. Practise the pitch in German too. | You can explain every box in the diagram without notes, in English and German. |
 
@@ -179,8 +180,8 @@ Each day has a "done when" test. If it isn't met, the day isn't done.
 
 1. **(30 s)** The problem: I watch many videos and forget them, so Gist summarizes them.
 2. **(60 s)** Live in Gist: add a video, see the summary, ask a question.
-3. **(90 s)** The platform: the Airflow DAG run, then bronze, silver and gold tables, then one quality check failing on purpose.
-4. **(60 s)** The same pipeline in Fabric, then the Power BI interest-profile report, then "Ask about me" answered with cited videos.
+3. **(90 s)** The platform: the Airflow DAG run, then Bronze, Silver and Gold tables, then how a bad row is quarantined.
+4. **(60 s)** The same pipeline in Fabric, then the `gist_learning` Power BI report, then "Ask about me" answered with cited videos.
 5. **(60 s)** The trade-offs (below).
 
 ## The trade-offs to say out loud
@@ -190,14 +191,14 @@ Each day has a "done when" test. If it isn't met, the day isn't done.
 - **Why medallion?** Each layer has one job, so a bug is easy to locate and a re-run is cheap.
 - **Batch or streaming?** Batch is enough for daily summaries. Kafka would matter if answers had to be fresh within seconds.
 - **What changes at 1,000 times the data?** It already runs on Fabric. Scale the capacity, partition by date, and keep the embeddings in Pinecone.
-- **Why Fabric and not Databricks or Snowflake?** One trial covers Spark, Delta and Power BI. The Delta tables are an open format, so Databricks or Snowflake could read the same data.
+- **Why Fabric and not Databricks or Snowflake?** One capacity covers Spark, Delta and Power BI. The Delta tables are an open format, so Databricks or Snowflake could read compatible tables.
 
 ## Things that can go wrong
 
 - **The live demo breaks:** use the recorded backup video.
 - **Spark on Windows is painful:** run everything in Docker from day 1.
-- **The Fabric trial needs a work or school (Entra) account,** not Gmail. Try a user in your Azure directory on day 1 so a blocker shows up early. Start the trial on day 4 or 5: it lasts 60 days, then the notebooks go inactive until you assign a paid capacity.
-- **Free tiers aren't production** (no SLA, they expire). Production readiness comes from the tests, CI, monitoring and code-defined setup. Going paid is then only a switch to F2.
+- **Capacity availability varies by region.** The demo uses F2 in France Central for Lakehouse, Spark and Power BI.
+- **The Fabric capacity may be paused before the demo.** Resume it before showing the pipeline or the report.
 - **The week runs short:** cut Kafka and Databricks first (they're optional). Never cut the tests or the README.
 
 ## Job ad to project mapping
@@ -207,7 +208,7 @@ Each day has a "done when" test. If it isn't met, the day isn't done.
 | Spark (Python and Scala), Delta Lake, medallion | Days 1 to 3 |
 | Fabric capacity, Power BI | Day 5 |
 | Databricks, Snowflake | In the talk: the same Delta and Spark code |
-| Airflow, batch vs. streaming | Day 4, Kafka on day 5 |
+| Airflow, batch vs. streaming | Day 4 batch. Kafka is not built |
 | FastAPI, Python, SQL, relational + non-relational | Gist API, Postgres, gold SQL, Pinecone |
 | Unstructured data (text) | Transcripts, chunks, embeddings |
 | Explaining what, why and how to stakeholders | The trade-offs above |
@@ -217,7 +218,7 @@ Each day has a "done when" test. If it isn't met, the day isn't done.
 ## Architecture decisions: what to say in the interview
 
 Gist's decisions are recorded in its ADRs (`gist-desktop/docs/adr/`) and checked against the code.
-The data platform is a **plan, not built yet**: say "planned" until it exists.
+The data platform runs locally and in Fabric. See the [architecture decisions study guide](architecture-decisions.md).
 
 **The one idea:** "Gist is deliberately simple: one database, no extra services. I measured that the
 whole library fits in one AI request, so it needs no big-data tooling. When it grows, rag-pipeline
@@ -237,17 +238,17 @@ becomes the data platform."
 | API keys write-only, never logged or put in a URL (ADR-0007) | A test checks every response and log for a test key | Encryption with a key in the same env file: protects nothing |
 | Azure hosting (ADR-0008) | **Proposed, not built.** Don't present it as running | |
 
-### Data platform (planned)
+### Data platform (built)
 
 | Decision | Why |
 |---|---|
 | Medallion: bronze (raw), silver (clean), gold (ready to use) | Each layer can be rebuilt from the one below; when something breaks, you know where to look |
 | PySpark + one Scala job | The job ad asks for both. Be honest: pandas/DuckDB would do at this size; Spark is the path to scale |
 | Delta Lake with `MERGE` (update or insert) | Re-running a load creates no duplicates; history lets you view past versions |
-| Incremental load with an `updated_at` watermark | Reads only changed rows. CDC (Debezium) is overkill for one database and a daily run |
-| Airflow | Daily schedule, retries, backfills; cron can't retry or show what failed |
-| Microsoft Fabric (60-day trial) | One place for Spark (Python + Scala), Delta and Power BI. Databricks Free has no Scala and no Power BI |
-| Batch first, Kafka later | Daily is enough for video summaries; streaming adds risk in a one-week build |
+| Local `rev` watermark and Fabric Copy snapshot | Read unseen revisions locally and use Overwrite in Fabric. Silver updates existing live rows only for a higher `rev` |
+| Airflow | Daily Docker jobs, run history, and task logs |
+| Microsoft Fabric (F2, France Central) | Copy, Spark (Python + Scala), Delta and Power BI on one capacity |
+| Batch | Daily is enough for video summaries. Kafka streaming is not built |
 | Read-only database user for Gist's data | Gist stays untouched; also a security talking point |
 
 ### Likely questions
@@ -265,7 +266,7 @@ becomes the data platform."
 
 ### Study first
 
-- **P0 (must know):** the one-idea pitch, Postgres queue vs RabbitMQ, the 320-videos measurement, built vs planned.
+- **P0 (must know):** the one-idea pitch, Postgres queue vs RabbitMQ, the 320-videos measurement, and the verified Fabric run.
 - **P1 (should know):** how leases and fencing work, medallion + `MERGE`, why Fabric.
 - **P2 (nice to know):** polling vs SSE, how keys are handled.
 
@@ -275,14 +276,14 @@ becomes the data platform."
 |---|---|---|---|
 | Tables | `silver.videos` (one row per video, latest version) and `silver.chunks` (one row per transcript piece) | Each table has one grain (what one row means), so counts stay right | Chunk later in gold: blurs preparation and analytics |
 | Scala | Scala builds `silver.videos` end to end (read new bronze rows, keep newest per video, clean, typed rules, quarantine, MERGE); Python builds `silver.chunks` from it, fully rebuilt each run | Same Spark engine and speed as Python; Scala's real wins are typed Datasets, faster custom functions and existing Scala codebases. Here: the job ad asks for it | All Python: simpler, no Scala to show |
-| Deletes | Tombstoned videos are removed from silver (MERGE delete) | Silver and gold match what Gist shows; history stays in bronze | Keep with a flag: every gold query must remember to filter |
+| Deletes | Tombstoned videos are removed from silver (MERGE delete) | Silver and gold match what Gist shows. Local Bronze keeps the revisions it observed | Keep with a flag: every gold query must remember to filter |
 | Bad rows | Quarantined in `silver._rejected`; the pipeline never stops, each run reports rejects grouped by reason | Good videos keep flowing; the grouped report is the safeguard. Trade-off: if the source breaks fully, gold runs on partial data | 5% circuit breaker: with ~3 videos a day one bad video stops everything |
 | Alert | Airflow failure email plus the grouped reject report (email setup is a later task) | Standard, no coupling between Gist and the platform | Banner in Gist |
 | Rules | id present and unique, title not empty, duration not negative (null allowed), transcript not empty when marked complete | Each one maps to a real way the import can break | |
 | Cleaning | Light: remove `[Music]`-style tags, collapse whitespace, trim | Embeddings work best on natural text | Heavy (lowercase, drop fillers): hurts embeddings and citations |
 | Bookmark | Silver reads only bronze rows that arrived after the newest `_loaded_at` stamp it already has, stored as a column, not a separate table | Can't drift from the data; Gist's `rev` can arrive late in bronze, arrival time can't | Separate state table: a second write that can disagree after a crash |
-| Chunking | Whole sentences packed up to ~1,000 characters, last sentence repeated in the next piece | Transcripts are punctuated (296 of 313 from Gemini). A piece is ~1 minute of speech, so most sit inside one topic | Semantic chunking: built in gold on day 3 and **measured** against fixed on 20 test questions |
-| Build | sbt | Standard in client codebases; Spark marked `provided` plus an assembly jar; multi-module and cross-building if it grows | scala-cli: right for one-off scripts and prototypes |
+| Chunking | Whole sentences packed up to 1,000 characters, last sentence repeated in the next piece where it fits | Transcripts are punctuated (296 of 313 from Gemini). A piece is ~1 minute of speech, so most sit inside one topic | Semantic chunking was measured against fixed on 20 test questions |
+| Build | sbt | `sbt test package` tests the rules and builds a thin jar. Spark and Delta are marked `provided` | scala-cli: right for one-off scripts and prototypes |
 
 ## Days 3 to 5 decisions (decided 2026-12-01)
 
@@ -290,14 +291,24 @@ becomes the data platform."
 |---|---|---|---|
 | Topics | Spark MLlib KMeans on video embeddings into 12 groups, named by Gemini; retrained every 30 new videos (both numbers configurable); on retrain all videos are re-assigned and old versions kept | Topics come from the data; frozen between retrains so charts stay stable | LLM label per video (~460 calls, drifts); retrain every run (charts reshuffle) |
 | Gold model | Star schema: `fact_video_added` + `dim_date`, `dim_topic`, `dim_channel` | Power BI's preferred shape; any new question without new tables | One table per question |
-| Gold timing | Date-based: each run computes the day it is given, so Airflow backfill works | Shows backfill as companies run it. Trade-off to say: at my size a rebuild from bronze is cheaper | Rebuild-only |
+| Gold timing | Incremental: Delta watermark in `gold/_state`, up to `GOLD_MAX_BATCH` changed videos per run (default 2,000), `MERGE` on `video_id`, delete facts absent from Silver. No date argument | Bound the changed-video work and resume it on the next run | Date-based backfills or full rebuilds |
 | Chunk eval | 20 test questions drafted by Claude, skimmed by the owner; fixed vs semantic chunking measured | Add cost only after a measurement shows it pays | |
 | Airflow | Official CeleryExecutor setup (workers via Redis) | Hands-on with what companies run; explain Local/Kubernetes as alternatives | LocalExecutor light setup |
 | Airflow tasks | DockerOperator runs the platform image per task | Airflow only schedules; jobs run exactly as in tests. Trade-off: Docker access (Kubernetes pods in production) | Spark inside the Airflow image; separate Spark cluster |
 | Kafka | Skipped; future task | Batch is enough for daily summaries | |
 | Fabric account | Free work account (Entra); steps researched by Claude, created by the owner | The trial needs a work or school account | |
-| Data into Fabric | On-premises data gateway + pipeline Copy from Postgres into bronze | How companies connect on-premise sources | Upload local bronze files |
+| Data into Fabric | On-premises data gateway + full Postgres snapshot into `bronze_videos` in Overwrite mode. Copy casts `id::text`, uses `array_to_string` for `key_points`, and adds `now() AS _loaded_at` | Lakehouse needs compatible types. A small full snapshot is simple to operate | Upload local bronze files |
 | Code in Fabric | Python wheel + Scala jar in a Fabric Environment; notebooks are thin callers | One tested codebase, no drift | Git-synced notebooks; copy-paste |
-| Fabric schedule | Fabric Data Pipeline: Copy, Scala silver, Python chunks, gold | Airflow locally, Fabric pipelines in the cloud, same jobs | Manual runs |
+| Fabric schedule | `gist_daily`: `copy_bronze` -> `silver_videos` -> `silver_chunks` -> `gold` -> `gold_vectors`, each after the previous step succeeds | Airflow locally, Fabric pipelines in the cloud, same Silver and Gold jobs | Manual runs |
 | Secrets | Local `.env` now; Azure Key Vault in Fabric on day 5, behind one function | No secret in code or notebooks | Fabric environment variable (readable by the workspace) |
 | Ask about me | Gist calls a rag-pipeline search endpoint (embeds the question, queries Pinecone), falls back to word overlap | Gist works without the platform; keys stay out of Gist | Gist queries Pinecone directly |
+
+## Outcomes (2026-12-02 and 2026-12-03)
+
+- The working demo used a separate Gist instance with 30 fresh videos from Fireship, AI Engineer, The Pragmatic Engineer, How Money Works, Kurzgesagt, and TED. The demo notes record a green Airflow 3.4.0 backfill. Bronze appended 30 rows, Silver merged 30 videos and built 2,099 chunks, and Gold built 30 facts for 2026-12-01 with topics v1. The vector job embedded 2,099 chunks. The demo recorded 2,099 Pinecone upserts into `gist-videos` (768-dimensional cosine, `gemini-embedding-001`).
+- The topic retrain produced v2 and kept v1 with `is_current=false`. Search found The Pragmatic Engineer for Anthropic, How Money Works for debt default, and the TED talk for friendship. Gist's **Ask about me** uses `POST /videos/search` when `GIST_PLATFORM_URL` is set and falls back to word overlap (Gist Desktop PR #81).
+- The 20-question chunking evaluation used local Ollama `nomic-embed-text` after the Gemini daily embedding quota ran out. Fixed and semantic both scored 1.00 hit@5 and 0.97 MRR (0.975 in the saved results). Fixed produced 2,099 chunks versus 3,508 for semantic. Keep fixed for about 40% fewer chunks and chunk embeddings. [Saved results](../data_platform/eval/results.json)
+- Fabric ran end to end on F2 in France Central in `gist-platform`. Copy took 39 seconds. Silver merged 30 videos, rejected zero, and produced 2,099 chunks from 30 videos. Gold built 30 facts, and `gold_vectors` embedded and upserted 2,099 vectors to Pinecone. [Fabric README](../data_platform/fabric/README.md)
+- The `gist_gold` Direct Lake semantic model relates `gold_fact_video_added` to `gold_dim_date`, `gold_dim_channel`, and `gold_dim_topic` via three many-to-one relationships on their respective keys. It omits embeddings and model tables. The `gist_learning` report shows videos per topic and channel, watch time by channel (sum of `duration_seconds`), and total video count.
+- Starting a second Spark session immediately on F2 returned HTTP 430 `TooManyRequestsForCapacity`, so the pipeline runs notebooks sequentially. Scala cells use `%%spark`, and the REPL needs classes in a named package, so the jar uses `package gist`. Fabric Environment matches libraries by filename, so bump versions on every build. The verified build used wheel version `0.1.1` and jar `silver-videos-0.1.1.jar`.
+- CI packages the wheel and jar after testing. Deployment is a manual Environment upload and publish. Next steps are deployment from CI with the Fabric REST API or `fabric-cicd`, Fabric Git integration for notebooks, monitoring and alerts for failed runs, and infrastructure as code. [Data platform workflow](../.github/workflows/data-platform.yml)
