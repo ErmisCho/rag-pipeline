@@ -111,6 +111,7 @@ Gist Postgres -> Bronze -> Silver -> Gold facts and dimensions -> Power BI (Fabr
 
 - **Decision** Package the Python jobs as a wheel and the Scala job as a thin jar, both named with the version in `data_platform/pyproject.toml`. CI uploads both in one `fabric-libs` artifact after tests. Pushes to `main` that affect the data platform and manual workflow runs deploy the artifact to `gist_env` and wait for Fabric to publish it. [Deploy from CI](../data_platform/fabric/README.md#deploy-from-ci)
 - **Why** Thin notebooks call the tested job code, and versioned filenames make Fabric pick up the new libraries.
+- **Dependency caching** CI caches dependency layers between runs, so a cache hit on unchanged layers lets the build proceed without reaching Maven Central. The first run on `main` hit HTTP 429 from Maven Central.
 - **Example** The verified upload used wheel version `0.1.1` and `silver-videos-0.1.1.jar`. Uploading a changed library under its old name did not take effect. The Silver notebook calls `gist.SilverVideos.run` under `%%spark`, since the Scala REPL cannot see classes in the default package. [Fabric README](../data_platform/fabric/README.md), [Silver notebook](../data_platform/fabric/notebooks/silver_videos.ipynb)
 - **Alternative and why not** Copying the job code into the notebooks is quick once but creates copies that can drift from local tests.
 - **Trade-off / what changes at scale** Bump the package version whenever the library contents change and keep old artifacts for rollback. [CI workflow](../.github/workflows/data-platform.yml)

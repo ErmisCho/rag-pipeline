@@ -6,6 +6,8 @@ Download the `fabric-libs` artifact from the [Data platform workflow](../../.git
 
 On a push to `main` that changes the data platform or its workflow, GitHub Actions tests and builds the wheel and jar, then deploys the `fabric-libs` artifact to `gist_env`. Both filenames use the version in `data_platform/pyproject.toml`. Bump that version whenever the library contents change. The deploy job replaces older Gist libraries, publishes the Environment, and waits for Fabric to report success. It skips deployment with a notice if `FABRIC_CLIENT_SECRET` is empty.
 
+CI caches dependency layers between runs, so a cache hit on unchanged layers lets the build proceed without reaching Maven Central. The first run on `main` hit HTTP 429 from Maven Central.
+
 1. Register an app in Microsoft Entra ID and create a client secret.
 2. In the Fabric admin portal, enable **Service principals can use Fabric APIs** for the app. Add the app to the `gist-platform` workspace as **Contributor** and set `gist_env` to Full publishing mode for the jar.
 3. In the GitHub `fabric` environment, add `FABRIC_TENANT_ID`, `FABRIC_CLIENT_ID`, `FABRIC_CLIENT_SECRET` (the secret value), `FABRIC_WORKSPACE_ID`, and `FABRIC_ENVIRONMENT_ID` (the ID of `gist_env`).
