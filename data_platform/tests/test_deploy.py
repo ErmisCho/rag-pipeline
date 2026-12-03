@@ -2,6 +2,7 @@ import json
 from io import BytesIO
 from types import SimpleNamespace
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 
 import pytest
 
@@ -14,8 +15,8 @@ WHEEL = "gist_platform-0.1.2-py3-none-any.whl"
 JAR = "silver-videos-0.1.2.jar"
 
 
-def environment(state):
-    return {"properties": {"publishDetails": {"state": state}}}
+def environment(state, **details):
+    return {"properties": {"publishDetails": {"state": state, **details}}}
 
 
 @pytest.fixture
@@ -30,8 +31,9 @@ def deployment(monkeypatch):
     sleeps = []
     monkeypatch.setattr(deploy, "time", SimpleNamespace(monotonic=lambda: sum(sleeps), sleep=sleeps.append))
 
-    def run(*expected, published=None):
+    def run(*expected, published=None, before_token=()):
         responses = iter([
+            *before_token,
             ("POST", "https://login.microsoftonline.com/tenant/oauth2/v2.0/token", {"access_token": "token"}),
             *expected,
         ])
@@ -70,9 +72,13 @@ def test_deletes_only_old_managed_custom_libraries(deployment):
         ("POST", f"{STAGING}/{WHEEL}", {}),
         ("POST", f"{STAGING}/{JAR}", {}),
         ("POST", PUBLISH, {}),
+        ("GET", ENVIRONMENT, environment("Running")),
         ("GET", ENVIRONMENT, environment("Success")),
     ) == 0
-    for name, (_, _, kwargs) in zip((WHEEL, JAR), calls[-4:-2], strict=True):
+    credentials = parse_qs(calls[0][2]["data"].decode())
+    assert credentials["client_secret"] == ["secret"]
+    assert "client_assertion" not in credentials
+    for name, (_, _, kwargs) in zip((WHEEL, JAR), calls[-5:-3], strict=True):
         assert kwargs["data"] == name.encode()
         assert kwargs["headers"]["Content-Type"] == "application/octet-stream"
 
@@ -85,6 +91,7 @@ def test_unsuccessful_publish_exits_nonzero(deployment, capsys, state):
         ("GET", f"{STAGING}?beta=false", {"customLibraries": {"wheelFiles": [WHEEL], "jarFiles": [JAR]}}),
         ("GET", f"{ENVIRONMENT}/libraries?beta=false", {"libraries": []}),
         ("POST", PUBLISH, {}),
+        ("GET", ENVIRONMENT, environment("Running")),
         ("GET", ENVIRONMENT, environment(state)),
     ) == 1
     assert f"Publish {state}" in capsys.readouterr().err
@@ -116,26 +123,83 @@ def test_republishes_to_remove_legacy_jar(deployment, capsys):
         ("GET", f"{STAGING}?beta=false", staged),
         ("DELETE", f"{STAGING}/silver-videos.jar", {}),
         ("POST", PUBLISH, {}),
+        ("GET", ENVIRONMENT, environment("Running")),
         ("GET", ENVIRONMENT, environment("Success")),
         published=published,
     ) == 0
     assert "already deployed" not in capsys.readouterr().out
 
 
-def test_accepted_publish_waits_for_operation(deployment):
-    run, _, sleeps = deployment
-    location = f"{deploy.API}/operations/new-publish"
+@pytest.mark.parametrize("host", ["wabi-west-europe-redirect.analysis.windows.net", "regional.fabric.microsoft.com"])
+def test_accepted_publish_polls_environment(deployment, capsys, host):
+    run, calls, sleeps = deployment
+    location = f"https://{host}/v1/operations/new-publish?code=private"
     assert run(
         ("GET", ENVIRONMENT, environment("Failed")),
         ("GET", f"{STAGING}?beta=false", {"customLibraries": {"wheelFiles": [WHEEL], "jarFiles": [JAR]}}),
-        ("POST", PUBLISH, {}, {"Location": location, "Retry-After": "60"}),
+        ("POST", PUBLISH, {}, {"Location": location}),
         ("GET", ENVIRONMENT, environment("Success")),
-        ("GET", location, {"status": "Running"}),
-        ("GET", ENVIRONMENT, environment("Running")),
-        ("GET", location, {"status": "Succeeded"}),
+        ("GET", ENVIRONMENT, environment("Waiting")),
         ("GET", ENVIRONMENT, environment("Success")),
     ) == 0
+    assert all(url != location for _, url, _ in calls)
+    output = capsys.readouterr().out
+    assert output.count(host) == 1
+    assert location not in output
+    assert "Publish succeeded." in output
     assert sleeps == [30, 30, 30]
+
+
+def test_publish_waits_for_target_version(deployment):
+    run, _, _ = deployment
+    assert run(
+        ("GET", ENVIRONMENT, environment("Failed")),
+        ("GET", f"{STAGING}?beta=false", {"customLibraries": {"wheelFiles": [WHEEL], "jarFiles": [JAR]}}),
+        ("POST", PUBLISH, {"publishDetails": {"targetVersion": "new"}},
+         {"Location": "https://regional.fabric.microsoft.com/operations/new-publish"}),
+        ("GET", ENVIRONMENT, environment("Success", targetVersion="old")),
+        ("GET", ENVIRONMENT, environment("Success", targetVersion="new")),
+    ) == 0
+
+
+def test_deploy_uses_oidc_when_client_secret_is_empty(deployment, monkeypatch, capsys):
+    run, calls, _ = deployment
+    oidc_url = "https://oidc.example/token?api-version=1"
+    monkeypatch.setenv("FABRIC_CLIENT_SECRET", "")
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_URL", oidc_url)
+    monkeypatch.setenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "github-request-token")
+    libraries = {"customLibraries": {"wheelFiles": [WHEEL], "jarFiles": [JAR]}}
+    assert run(
+        ("GET", ENVIRONMENT, environment("Success")),
+        ("GET", f"{STAGING}?beta=false", libraries),
+        ("GET", f"{ENVIRONMENT}/libraries?beta=false", libraries),
+        before_token=(("GET", f"{oidc_url}&audience=api://AzureADTokenExchange", {"value": "github-assertion"}),),
+    ) == 0
+    assert calls[0][2]["headers"] == {"Authorization": "bearer github-request-token"}
+    credentials = parse_qs(calls[1][2]["data"].decode(), keep_blank_values=True)
+    assert credentials["client_assertion"] == ["github-assertion"]
+    assert credentials["client_assertion_type"] == ["urn:ietf:params:oauth:client-assertion-type:jwt-bearer"]
+    assert "client_secret" not in credentials
+    output = capsys.readouterr()
+    assert "github-request-token" not in output.out + output.err
+    assert "github-assertion" not in output.out + output.err
+
+
+@pytest.mark.parametrize(("url", "kwargs", "field", "token"), [
+    ("https://oidc.example/token", {"headers": {"Authorization": "bearer private-request-token"}},
+     "message", "private-request-token"),
+    ("https://login.microsoftonline.com/tenant/oauth2/v2.0/token", {"data": b"client_assertion=private-assertion"},
+     "error_description", "private-assertion"),
+])
+def test_oidc_http_error_redacts_credentials(monkeypatch, url, kwargs, field, token):
+    def unauthorized(req, timeout):
+        body = json.dumps({field: f"Rejected {token}"}).encode()
+        raise HTTPError(url, 401, "Unauthorized", {}, BytesIO(body))
+
+    monkeypatch.setattr(deploy, "urlopen", unauthorized)
+    with pytest.raises(RuntimeError, match=r"HTTP 401.*Rejected \[redacted\]") as exc:
+        deploy.request("POST" if "data" in kwargs else "GET", url, **kwargs)
+    assert token not in str(exc.value)
 
 
 def test_rate_limit_uses_retry_after_and_stops(monkeypatch):

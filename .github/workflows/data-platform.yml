@@ -82,6 +82,9 @@ jobs:
     needs: build
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     environment: fabric
     concurrency: fabric-deploy
     steps:
@@ -101,8 +104,8 @@ jobs:
           FABRIC_WORKSPACE_ID: ${{ secrets.FABRIC_WORKSPACE_ID }}
           FABRIC_ENVIRONMENT_ID: ${{ secrets.FABRIC_ENVIRONMENT_ID }}
         run: |
-          if [ -z "$FABRIC_CLIENT_SECRET" ]; then
-            echo '::notice::FABRIC_CLIENT_SECRET is empty. Skipping Fabric deployment.'
+          if [ -z "$FABRIC_CLIENT_ID" ]; then
+            echo '::notice::FABRIC_CLIENT_ID is empty. Skipping Fabric deployment.'
             exit 0
           fi
           python data_platform/fabric/deploy.py fabric-libs/*.whl fabric-libs/*.jar
