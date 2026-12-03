@@ -1,0 +1,90 @@
+name: Data platform
+
+'on':
+  push:
+    paths:
+      - 'data_platform/**'
+      - '.github/workflows/data-platform.yml'
+  pull_request:
+    paths:
+      - 'data_platform/**'
+      - '.github/workflows/data-platform.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image and run Scala tests
+        run: docker build -t rag-data-platform:local data_platform
+      - name: Run Python tests
+        run: |
+          # Compose checks Bronze's env_file when it loads the project.
+          touch data_platform/.env
+          docker compose -f data_platform/compose.yml run --rm test
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Build wheel
+        working-directory: data_platform
+        run: |
+          python -m pip install build
+          python -m build --wheel
+      - name: Package Scala jar
+        working-directory: data_platform
+        run: |
+          docker build --target silver-build -t rag-data-platform-silver .
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          container=$(docker create rag-data-platform-silver)
+          docker cp "$container:/silver-videos.jar" "dist/silver-videos-$version.jar"
+          docker rm "$container"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fabric-libs
+          path: |
+            data_platform/dist/*.whl
+            data_platform/dist/*.jar
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: fabric
+    concurrency: fabric-deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@v4
+        with:
+          name: fabric-libs
+          path: fabric-libs
+      - name: Deploy Fabric libraries
+        env:
+          FABRIC_TENANT_ID: ${{ secrets.FABRIC_TENANT_ID }}
+          FABRIC_CLIENT_ID: ${{ secrets.FABRIC_CLIENT_ID }}
+          FABRIC_CLIENT_SECRET: ${{ secrets.FABRIC_CLIENT_SECRET }}
+          FABRIC_WORKSPACE_ID: ${{ secrets.FABRIC_WORKSPACE_ID }}
+          FABRIC_ENVIRONMENT_ID: ${{ secrets.FABRIC_ENVIRONMENT_ID }}
+        run: |
+          if [ -z "$FABRIC_CLIENT_SECRET" ]; then
+            echo '::notice::FABRIC_CLIENT_SECRET is empty. Skipping Fabric deployment.'
+            exit 0
+          fi
+          python data_platform/fabric/deploy.py fabric-libs/*.whl fabric-libs/*.jar
