@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.parse import parse_qs, quote, quote_plus, urlencode
+from urllib.parse import parse_qs, quote, quote_plus, urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 FABRIC_HOST = "https://api.fabric.microsoft.com"
@@ -34,9 +34,11 @@ def _http_error_details(req, error, headers):
         return ""
 
     diagnostic = json.dumps(details)
-    credentials = [req.get_header("Authorization", "").removeprefix("Bearer "), os.environ.get("FABRIC_CLIENT_SECRET")]
+    credentials = [req.get_header("Authorization", "").partition(" ")[2], os.environ.get("FABRIC_CLIENT_SECRET")]
     if aad and req.data:
-        credentials.extend(parse_qs(req.data.decode(errors="replace")).get("client_secret", []))
+        form = parse_qs(req.data.decode(errors="replace"))
+        for field in ("client_secret", "client_assertion"):
+            credentials.extend(form.get(field, []))
     for credential in filter(None, credentials):
         for value in (credential, quote(credential, safe=""), quote_plus(credential)):
             diagnostic = diagnostic.replace(json.dumps(value)[1:-1], "[redacted]")
@@ -94,28 +96,42 @@ def managed_names(names):
 
 
 def wait_for_publish(environment, headers, publish, publish_headers, deadline):
-    target = publish.get("publishDetails", {}).get("targetVersion")
-    operation = publish_headers.get("Location")
-    if operation and not operation.startswith(f"{API}/operations/"):
-        raise RuntimeError("Unexpected Fabric publish operation URL")
-    next_operation_check = time.monotonic() + int(publish_headers.get("Retry-After", "0"))
+    try:
+        host = urlsplit(publish_headers.get("Location", "")).hostname
+    except ValueError:
+        host = None
+    if host:
+        print(f"Fabric publish Location host is {host}", flush=True)
+    op_id = publish_headers.get("x-ms-operation-id")
+    poll_url = f"{API}/operations/{quote(op_id, safe='')}" if op_id else environment
+    target = None if op_id else publish.get("publishDetails", {}).get("targetVersion")
+    started = False
 
     while time.monotonic() < deadline:
         time.sleep(max(0, min(POLL_SECONDS, deadline - time.monotonic())))
-        if operation and time.monotonic() >= next_operation_check:
-            status, operation_headers = request("GET", operation, headers=headers, deadline=deadline)
-            if status["status"] in FAILED_STATES:
-                raise RuntimeError(f"Publish {status['status']}")
-            if status["status"] == "Succeeded":
-                operation = None
-            next_operation_check = time.monotonic() + int(operation_headers.get("Retry-After", "30"))
-
-        item, _ = request("GET", environment, headers=headers, deadline=deadline)
-        details = item["properties"]["publishDetails"]
-        # A previous publish can still be visible while the new operation starts.
-        if operation or (target and details.get("targetVersion") != target):
+        item, _ = request("GET", poll_url, headers=headers, deadline=deadline)
+        if op_id:
+            status = item.get("status")
+            if status == "Succeeded":
+                print("Publish succeeded.")
+                return
+            if status in {"Failed", "Undefined"}:
+                error = item.get("error")
+                diagnostic = ""
+                if isinstance(error, dict):
+                    details = {key: error[key] for key in ("errorCode", "message") if key in error}
+                    diagnostic = _http_error_details(Request(poll_url, headers=headers), details, None)
+                raise RuntimeError(f"Publish {status}{diagnostic}")
             continue
+        details = item["properties"]["publishDetails"]
         state = details["state"]
+        started = started or state in ACTIVE_STATES
+        # A previous publish can still be visible while the new publish starts.
+        if target:
+            if details.get("targetVersion") != target:
+                continue
+        elif not started:
+            continue
         if state == "Success":
             print("Publish succeeded.")
             return
@@ -127,7 +143,7 @@ def wait_for_publish(environment, headers, publish, publish_headers, deadline):
 
 def deploy(wheel, jar):
     settings = {}
-    for key in ("TENANT_ID", "CLIENT_ID", "CLIENT_SECRET", "WORKSPACE_ID", "ENVIRONMENT_ID"):
+    for key in ("TENANT_ID", "CLIENT_ID", "WORKSPACE_ID", "ENVIRONMENT_ID"):
         name = f"FABRIC_{key}"
         settings[key] = os.environ.get(name)
         if not settings[key]:
@@ -138,15 +154,29 @@ def deploy(wheel, jar):
         raise RuntimeError("Expected a versioned Gist wheel and a Silver Videos jar")
 
     tenant = quote(settings["TENANT_ID"], safe="")
-    credentials = urlencode({
+    credentials = {
         "grant_type": "client_credentials",
         "client_id": settings["CLIENT_ID"],
-        "client_secret": settings["CLIENT_SECRET"],
         "scope": f"{FABRIC_HOST}/.default",
-    }).encode()
+    }
+    client_secret = os.environ.get("FABRIC_CLIENT_SECRET")
+    if client_secret:
+        credentials["client_secret"] = client_secret
+    else:
+        oidc_url = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")
+        oidc_request_token = os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")
+        if not oidc_url or not oidc_request_token:
+            raise RuntimeError("Missing FABRIC_CLIENT_SECRET or GitHub OIDC configuration")
+        separator = "&" if "?" in oidc_url else "?"
+        oidc, _ = request(
+            "GET", f"{oidc_url}{separator}audience=api://AzureADTokenExchange",
+            headers={"Authorization": f"bearer {oidc_request_token}"},
+        )
+        credentials["client_assertion_type"] = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+        credentials["client_assertion"] = oidc["value"]
     token, _ = request(
         "POST", f"https://login.microsoftonline.com/{tenant}/oauth2/v2.0/token",
-        headers={"Content-Type": "application/x-www-form-urlencoded"}, data=credentials,
+        headers={"Content-Type": "application/x-www-form-urlencoded"}, data=urlencode(credentials).encode(),
     )
     headers = {"Authorization": f"Bearer {token['access_token']}"}
     workspace = quote(settings["WORKSPACE_ID"], safe="")
