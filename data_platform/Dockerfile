@@ -5,7 +5,7 @@ FROM sbtscala/scala-sbt:eclipse-temurin-21.0.13_9_1.13.1_2.13.18 AS silver-build
 WORKDIR /build
 COPY scala/build.sbt .
 COPY scala/project/ ./project/
-RUN sbt update
+RUN sbt update Compile/scalaCompilerBridgeBinaryJar
 COPY scala/src/ ./src/
 RUN sbt test package && cp target/scala-2.13/silver-videos_2.13-0.1.0.jar /silver-videos.jar
 

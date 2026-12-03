@@ -1,3 +1,4 @@
+import json
 from io import BytesIO
 from types import SimpleNamespace
 from urllib.error import HTTPError
@@ -148,3 +149,27 @@ def test_rate_limit_uses_retry_after_and_stops(monkeypatch):
     with pytest.raises(RuntimeError, match="HTTP 429"):
         deploy.request("GET", ENVIRONMENT)
     assert delays == [7, 7, 7]
+
+
+def test_fabric_http_error_reports_details_without_bearer_token(monkeypatch):
+    token = "private-bearer-token"
+    url = f"{STAGING}/{JAR}"
+
+    def unauthorized(req, timeout):
+        assert req.get_header("Authorization") == f"Bearer {token}"
+        body = json.dumps({
+            "errorCode": "Unauthorized",
+            "message": "Caller cannot delete this library",
+            "moreDetails": [{"message": f"Rejected Bearer {token}"}],
+        }).encode()
+        raise HTTPError(url, 401, "Unauthorized", {"x-ms-request-id": "fabric-request-id"}, BytesIO(body))
+
+    monkeypatch.setattr(deploy, "urlopen", unauthorized)
+    with pytest.raises(RuntimeError, match="DELETE failed with HTTP 401") as exc:
+        deploy.request("DELETE", url, headers={"Authorization": f"Bearer {token}"})
+    message = str(exc.value)
+    assert '"errorCode": "Unauthorized"' in message
+    assert "Caller cannot delete this library" in message
+    assert "moreDetails" in message
+    assert "fabric-request-id" in message
+    assert token not in message
