@@ -21,7 +21,7 @@ services:
       --conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension
       --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog
       --conf spark.ui.enabled=false
-      --class SilverVideos /opt/silver/silver-videos.jar && python silver_chunks.py"
+      --class gist.SilverVideos /opt/silver/silver-videos.jar && python silver_chunks.py"
     volumes: ["${PLATFORM_DATA:-./data}:/app/data"]      # reads bronze, writes silver; no network needed
 
   test:

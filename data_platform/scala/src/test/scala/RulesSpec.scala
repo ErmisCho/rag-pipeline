@@ -1,3 +1,5 @@
+package gist
+
 import org.scalatest.funsuite.AnyFunSuite
 
 class RulesSpec extends AnyFunSuite {

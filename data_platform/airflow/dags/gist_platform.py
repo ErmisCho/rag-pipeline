@@ -1,6 +1,4 @@
-# Backfill (Airflow 3, date-based), run inside any airflow container, e.g.
-#   docker compose exec airflow-scheduler airflow backfill create \
-#     --dag-id gist_platform --from-date 2026-11-01 --to-date 2026-11-07
+# Scheduled and manual runs of Gold resume from the last processed silver change.
 # Tasks run in the rag-data-platform:local image; Airflow only schedules.
 import os
 import posixpath
@@ -14,12 +12,9 @@ SPARK = (
     "spark-submit --master local[*] --packages io.delta:delta-spark_2.13:4.2.0 "
     "--conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension "
     "--conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog "
-    "--conf spark.ui.enabled=false --class SilverVideos /opt/silver/silver-videos.jar"
+    "--conf spark.ui.enabled=false --class gist.SilverVideos /opt/silver/silver-videos.jar"
 )
 DATA = os.environ["PLATFORM_DATA_DIR"]  # host path (Docker Desktop: C:/.../data_platform/data)
-# Manual runs in Airflow 3 have no logical date (ds is empty); then gold.py defaults to yesterday UTC.
-DAY = "{% if ds %}--date {{ ds }}{% endif %}"
-
 
 
 class Docker(DockerOperator):
@@ -62,6 +57,6 @@ with DAG(
     )
     silver_videos = task("silver_videos", SPARK)
     silver_chunks = task("silver_chunks", "python silver_chunks.py")
-    gold = task("gold", f"python gold.py {DAY}", environment={"TOPIC_K": os.environ.get("TOPIC_K", "12")})
+    gold = task("gold", "python gold.py", environment={"TOPIC_K": os.environ.get("TOPIC_K", "12")})
     gold_vectors = task("gold_vectors", "python gold_vectors.py")
     bronze >> silver_videos >> silver_chunks >> gold >> gold_vectors

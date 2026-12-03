@@ -35,7 +35,7 @@ def run_again(tmp_path):
         ["spark-submit", "--master", "local[2]", "--packages", "io.delta:delta-spark_2.13:4.2.0",
          "--conf", "spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension",
          "--conf", "spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog",
-         "--conf", "spark.ui.enabled=false", "--class", "SilverVideos", JAR],
+         "--conf", "spark.ui.enabled=false", "--class", "gist.SilverVideos", JAR],
         env=env, capture_output=True, text=True)
 
 

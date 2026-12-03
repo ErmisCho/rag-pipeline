@@ -1,3 +1,5 @@
+package gist
+
 import io.delta.tables.DeltaTable
 import org.apache.spark.sql.expressions.Window
 import org.apache.spark.sql.functions._

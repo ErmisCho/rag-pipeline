@@ -5,17 +5,17 @@ Tables under GOLD (Delta):
   dim_date, dim_channel, dim_topic
   video_embeddings  (id, rev, embedding): only videos whose (id, rev) is new get embedded (Gemini)
   topic_models      training log: version, trained_at, k, n_videos
+  _state            last processed silver load timestamp and video id
   _models/topics/v{n}  the saved Spark MLlib KMeans models
 
-`python gold.py --date 2026-11-30` rebuilds only that day's fact rows (replaceWhere on date_key), so re-runs and
-Airflow backfills are idempotent. Default date is yesterday UTC; `--all` runs every day found in silver.
+`python gold.py` merges the oldest pending silver changes, up to GOLD_MAX_BATCH videos per run.
 Topics are retrained (KMeans, K=TOPIC_K) when none exist or TOPIC_RETRAIN_EVERY videos were added since the last
 training. A retrain creates a new topic version, names the clusters with Gemini, keeps old dim_topic rows with
 is_current=false and re-assigns every fact row. Between retrains new videos use the saved current model.
 """
 import argparse
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from delta.tables import DeltaTable
 from pyspark.ml.clustering import KMeans, KMeansModel
@@ -26,6 +26,10 @@ from pyspark.sql import functions as F
 import gemini
 import spark as spark_session
 from paths import table, model as model_path
+
+MAX_BATCH = 2000
+TOPIC_SCHEMA = ("topic_key int, topic_version int, cluster_id int, name string, "
+                "is_current boolean, trained_at timestamp")
 
 # What did I watch most in October? One query on the star schema (run with spark.sql(TOP_TOPICS_SQL, year=2026, month=10)):
 TOP_TOPICS_SQL = """
@@ -114,21 +118,25 @@ def retrain(spark, videos, root, k, version):
     centers = model.clusterCenters()
     topics = []
     used = set()
-    for c in range(model.getK()):
+    for c, center in enumerate(centers):
         rows = [r for r in titles if r.topic_key == version * 1000 + c]
-        name = name_topic(rows, centers[c], used)
+        name = name_topic(rows, center, used)
         used.add(name)
         topics.append((version * 1000 + c, version, c, name, True, now))
+    topic_rows = spark.createDataFrame(topics, TOPIC_SCHEMA)
     if _exists(spark, root, "dim_topic"):
-        DeltaTable.forPath(spark, table("gold", "dim_topic", root)).update(set={"is_current": F.lit(False)})
-    _write(spark.createDataFrame(topics, "topic_key int, topic_version int, cluster_id int, name string, "
-                                         "is_current boolean, trained_at timestamp"), root, "dim_topic")
-    _write(spark.createDataFrame([(version, now, model.getK(), n)],
-                                 "version int, trained_at timestamp, k int, n_videos long"), root, "topic_models")
+        (DeltaTable.forPath(spark, table("gold", "dim_topic", root)).alias("t")
+         .merge(topic_rows.alias("s"), "t.topic_key = s.topic_key")
+         .whenMatchedUpdateAll().whenNotMatchedInsertAll()
+         .whenNotMatchedBySourceUpdate(condition="t.is_current", set={"is_current": "false"}).execute())
+    else:
+        _write(topic_rows, root, "dim_topic")
     if _exists(spark, root, "fact_video_added"):  # every video moves to the new topics
         (DeltaTable.forPath(spark, table("gold", "fact_video_added", root)).alias("f")
          .merge(assign(model, emb, version).alias("a"), "f.video_id = a.id")
          .whenMatchedUpdate(set={"topic_key": "a.topic_key"}).execute())
+    _write(spark.createDataFrame([(version, now, len(centers), n)],
+                                 "version int, trained_at timestamp, k int, n_videos long"), root, "topic_models")
     return model
 
 
@@ -137,8 +145,10 @@ def channel_key(col):
     return F.hash(F.coalesce(col, F.lit("unknown")))
 
 
-def build_dims(spark, videos, root):
-    bounds = videos.agg(F.min(F.to_date("created_at")).alias("lo"), F.max(F.to_date("created_at")).alias("hi"))
+def build_dims(videos, facts, root):
+    dates = videos.select(F.to_date("created_at").alias("date")).union(
+        facts.select(F.to_date(F.col("date_key").cast("string"), "yyyyMMdd").alias("date")))
+    bounds = dates.agg(F.min("date").alias("lo"), F.max("date").alias("hi"))
     days = bounds.select(F.explode(F.sequence("lo", "hi")).alias("date"))
     _write(days.select(F.date_format("date", "yyyyMMdd").cast("int").alias("date_key"), "date",
                        F.year("date").alias("year"), F.month("date").alias("month"),
@@ -149,54 +159,81 @@ def build_dims(spark, videos, root):
     _write(channels, root, "dim_channel", "overwrite")
 
 
-def run(spark: SparkSession, day: str, silver: str, root: str, k: int = 12, every: int = 30) -> str:
+def run(spark: SparkSession, silver: str, root: str, k: int = 12, every: int = 30) -> str:
+    max_batch = int(os.environ.get("GOLD_MAX_BATCH", MAX_BATCH))
+    if max_batch < 1:
+        raise ValueError("GOLD_MAX_BATCH must be positive")
     videos = spark.read.format("delta").load(silver)
-    embedded = embed_new(spark, videos, root)
-    total = _read(spark, root, "video_embeddings").count()
+    pending = videos
+    if _exists(spark, root, "_state"):
+        cursor = _read(spark, root, "_state").first()
+        loaded_at = F.timestamp_micros(F.lit(cursor.loaded_us))
+        # A bronze load can share a timestamp across multiple silver rows.
+        pending = videos.filter((F.col("_loaded_at") > loaded_at) |
+                                ((F.col("_loaded_at") == loaded_at) & (F.col("id") > cursor.id)))
+    batch = pending.orderBy("_loaded_at", "id").limit(max_batch)
+    changes = batch.select(F.unix_micros("_loaded_at").alias("loaded_us"), "id").collect()
+    embedded = embed_new(spark, batch, root) if changes else 0
+    embeddings = _read(spark, root, "video_embeddings") if _exists(spark, root, "video_embeddings") else None
+    total = embeddings.count() if embeddings is not None else 0
     last = (_read(spark, root, "topic_models").orderBy(F.desc("version")).first()
             if _exists(spark, root, "topic_models") else None)
-    retrained = last is None or total - last.n_videos >= every
-    version = 1 if last is None else last.version + (1 if retrained else 0)
+    # KMeans needs at least two videos to train the first version.
+    retrained = total >= 2 and (last is None or total - last.n_videos >= every)
+    version = (last.version if last else 0) + int(retrained)
     if retrained:
         model = retrain(spark, videos, root, k, version)
-    else:
+    elif version and changes:
         model = KMeansModel.load(model_path(f"topics/v{version}", root))
 
-    build_dims(spark, videos, root)
-    key = int(day.replace("-", ""))
-    topics = assign(model, _read(spark, root, "video_embeddings"), version)
-    fact = (videos.filter(F.to_date("created_at") == F.lit(day).cast("date"))
-            .join(topics, "id", "left")
-            .select(F.col("id").alias("video_id"),  # silver `id` is the unique key (silver `video_id` is the YouTube id)
-                    F.lit(key).alias("date_key"), channel_key(F.col("channel")).alias("channel_key"), "topic_key",
-                    "duration_seconds", "is_short", F.col("listened_at").isNotNull().alias("listened")))
-    if _exists(spark, root, "fact_video_added"):
-        fact.write.format("delta").mode("overwrite").option("replaceWhere", f"date_key = {key}").save(table("gold", "fact_video_added", root))
-    else:
-        _write(fact, root, "fact_video_added")
-    facts = _read(spark, root, "fact_video_added").filter(F.col("date_key") == key).count()
-    return f"gold: date {day}, facts {facts}, topics v{version} (retrained: {'yes' if retrained else 'no'}), videos embedded {embedded}"
+    if not version and not _exists(spark, root, "dim_topic"):
+        _write(spark.createDataFrame([], TOPIC_SCHEMA), root, "dim_topic")
+
+    facts_exist = _exists(spark, root, "fact_video_added")
+    if facts_exist:
+        target = DeltaTable.forPath(spark, table("gold", "fact_video_added", root)).alias("f")
+        # Silver physically deletes rows, so there is no tombstone in the batch.
+        (target.merge(videos.select("id").alias("s"), "f.video_id = s.id")
+         .whenNotMatchedBySourceDelete().execute())
+    if changes or not facts_exist:
+        if version and changes:
+            topics = assign(model, embeddings.join(batch.select("id"), "id"), version)
+            batch = batch.join(topics, "id", "left")
+        else:
+            batch = batch.withColumn("topic_key", F.lit(None).cast("int"))
+        fact = batch.select(
+            F.col("id").alias("video_id"),  # silver `video_id` is the YouTube id
+            F.date_format("created_at", "yyyyMMdd").cast("int").alias("date_key"),
+            channel_key(F.col("channel")).alias("channel_key"), "topic_key",
+            "duration_seconds", "is_short", F.col("listened_at").isNotNull().alias("listened"),
+        )
+        if facts_exist:
+            (target.merge(fact.alias("s"), "f.video_id = s.video_id")
+             .whenMatchedUpdateAll().whenNotMatchedInsertAll().execute())
+        else:
+            _write(fact, root, "fact_video_added")
+
+    facts = _read(spark, root, "fact_video_added")
+    build_dims(videos, facts, root)
+    total_facts = facts.count()
+    if changes:
+        _write(spark.createDataFrame([changes[-1]], "loaded_us long, id string"), root, "_state", "overwrite")
+    topic_version = f"v{version}" if version else "none"
+    return (f"gold: processed {len(changes)} videos (max {max_batch}), facts total {total_facts}, "
+            f"topics {topic_version} (retrained: {'yes' if retrained else 'no'}), videos embedded {embedded}")
 
 
-def main(s, date=None, all_days=False):
+def main(s):
     silver = os.environ.get("SILVER_VIDEOS", table("silver", "videos"))
     root = os.environ.get("GOLD", "/app/data/lake/gold")
     k, every = int(os.environ.get("TOPIC_K", 12)), int(os.environ.get("TOPIC_RETRAIN_EVERY", 30))
-    days = [date or (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")]
-    if all_days:
-        days = [r[0] for r in s.read.format("delta").load(silver)
-                .select(F.date_format(F.to_date("created_at"), "yyyy-MM-dd")).distinct().orderBy(1).collect()]
-    for d in days:
-        print(run(s, d, silver, root, k, every))
+    print(run(s, silver, root, k, every))
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--date")
-    ap.add_argument("--all", action="store_true", help="run every created_at day found in silver")
-    args = ap.parse_args()
+    argparse.ArgumentParser(description=__doc__).parse_args()
     s = spark_session.session("gold")
     try:
-        main(s, args.date, args.all)
+        main(s)
     finally:
         s.stop()
