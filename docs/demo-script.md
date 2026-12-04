@@ -4,6 +4,37 @@
 
 Before the interview, open the completed Airflow run, the separate Gist test library, and `gist_learning` in Fabric. Start the API and prepare the Gold query output. [Airflow UI](http://localhost:8088), [Gist test library](http://localhost:8003), [local setup](../data_platform/README.md#run-locally)
 
+**Airflow login:** `data_platform/airflow/.env` does not set `_AIRFLOW_WWW_USER_USERNAME` or `_AIRFLOW_WWW_USER_PASSWORD`, so the defaults in `data_platform/airflow/compose.yml` lines 301-302 apply (the `:-` value after each variable name). The running stack was started from `C:\Users\Administrator\Backup\Projects\rag-pipeline\data_platform\airflow`. Log in once before the interview.
+
+## Steps
+
+Do these before the call. Each step matches the talk-track item with the same number. The demo data
+lives in the old checkout, so run local commands from
+`C:\Users\Administrator\Backup\Projects\rag-pipeline\data_platform` (it has `data-test` and `.env`).
+
+1. **Gist test library:** open http://localhost:8003 (Docker stack `gist-test`, 30 videos). If it is
+   down: start Docker Desktop, then run `docker compose up -d` in the Gist test folder.
+2. **Airflow:** open http://localhost:8088 and log in (see Airflow login above). Click **Dags** →
+   `gist_platform` → the latest green run (1 December) → **Graph**. Click a task box (for example
+   `gold`) → **Logs** to show the row counts. Keep a PowerShell window open in
+   `...\rag-pipeline\data_platform\airflow` with the backfill command pasted, not run.
+3. **Gold SQL views:** in PowerShell run
+   `powershell -File C:\Users\Administrator\Backup\Projects\rag-pipeline-gold\scripts\gold-views.ps1`
+   once before the call (about 1 min). Keep the output on screen.
+4. **Search API:** NOT READY as of 2026-12-04. No root `.env` exists, so the API container is not
+   running. To prepare: create the root `.env` from `.env.example` (Gemini key, demo Pinecone key,
+   RabbitMQ settings), then run `docker compose up -d --build api` from the repository root and try
+   the curl command once. If there is no time, skip this item and say what it does.
+5. **Gist Ask with platform search:** NOT READY as of 2026-12-04. The `gist-test` stack has no
+   `GIST_PLATFORM_URL`, so Ask uses the word-overlap fallback. Ask still works: open
+   http://localhost:8003 → **Ask about me** → ask the Anthropic question → show the sources. Say
+   that the platform search plugs in through `GIST_PLATFORM_URL`.
+6. **Fabric:** do step A of `docs/interview-day-checklist.md` first (capacity running). Then
+   app.fabric.microsoft.com → **Workspaces** → `gist-platform` → open the report `gist_learning`.
+7. **CI/CD (extra, 30 s):** https://github.com/ErmisCho/rag-pipeline/actions → workflow
+   **Data platform** → the latest run on `main` → show the jobs test, build and deploy, all green.
+   Say: "Every push to main is tested, builds the wheel and jar, and deploys them to Fabric."
+
 ## Talk track
 
 1. **0:00 to 0:35 | Gist test library.** "Gist summarises videos. This separate 30-video library shows how I track what was added and find relevant passages for questions."
