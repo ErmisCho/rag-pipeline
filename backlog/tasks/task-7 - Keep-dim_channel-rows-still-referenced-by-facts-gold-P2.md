@@ -1,13 +1,19 @@
 ---
 id: TASK-7
 title: Keep dim_channel rows still referenced by facts (gold P2)
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-03 16:12'
+updated_date: '2026-12-04 16:55'
 labels:
   - gold
   - bug
 dependencies: []
+references:
+  - gold
+modified_files:
+  - data_platform/tests/test_gold.py
+  - data_platform/gold.py
 priority: medium
 ordinal: 7000
 ---
@@ -20,5 +26,11 @@ codex review of incremental gold: build_dims overwrites dim_channel from current
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Test with a capped batch keeps the old channel row
+- [x] #1 Test with a capped batch keeps the old channel row
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+PASS. Docker test image, pytest -q --tb=line tests/test_gold.py::test_batch_cap_keeps_channel_referenced_by_pending_fact: original code 1 failed (assert [] == ['Old channel']); fixed code 1 passed. The test also verifies removal after the pending fact updates. Full suite in the Compose test service: 45 passed, 1 warning.
+<!-- SECTION:NOTES:END -->

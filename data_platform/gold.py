@@ -156,6 +156,13 @@ def build_dims(videos, facts, root):
                        F.date_format("date", "EEEE").alias("weekday")), root, "dim_date", "overwrite")
     channels = videos.select(channel_key(F.col("channel")).alias("channel_key"),
                              F.coalesce("channel", F.lit("unknown")).alias("channel")).distinct()
+    spark = videos.sparkSession
+    if _exists(spark, root, "dim_channel"):
+        # A capped batch can leave facts pointing at channels that Silver has already replaced.
+        previous = _read(spark, root, "dim_channel")
+        retained = (previous.join(facts.select("channel_key"), "channel_key", "left_semi")
+                    .join(channels.select("channel_key"), "channel_key", "left_anti"))
+        channels = channels.unionByName(retained)
     _write(channels, root, "dim_channel", "overwrite")
 
 
