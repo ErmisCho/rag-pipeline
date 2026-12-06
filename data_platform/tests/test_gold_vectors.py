@@ -54,3 +54,37 @@ def test_rerun_embeds_nothing_and_changed_rev_replaces_only_that_video(spark, tm
     assert set(pc.vectors) == {"a:0", "b:0"}
     assert pc.vectors["a:0"]["metadata"]["text"] == "a0 edited"
     assert {(r.video_id, r.rev) for r in spark.read.format("delta").load(gold).collect()} == {("a", 2), ("b", 1)}
+
+
+class FlakyPinecone(FakePinecone):
+    def __init__(self):
+        super().__init__()
+        self.fail_next_delete = False
+
+    def delete(self, ids):
+        if self.fail_next_delete:
+            self.fail_next_delete = False
+            raise OSError("pinecone unavailable")
+        super().delete(ids)
+
+
+def test_failed_pinecone_delete_is_retried_on_the_next_run(spark, tmp_path, monkeypatch):
+    # Bug: Delta rows were removed before the Pinecone delete, so a failed delete left stale vectors forever.
+    embedded, (videos, chunks, gold) = setup(spark, tmp_path, monkeypatch)
+    pc = FlakyPinecone()
+    write_chunks(spark, chunks, [("a", 0, "a0", 1), ("a", 1, "a1", 1), ("b", 0, "b0", 1)])
+    gold_vectors.run(spark, chunks, videos, gold, pc)
+
+    write_chunks(spark, chunks, [("a", 0, "a0 edited", 2)])  # a: new rev, a:1 gone; b removed
+    pc.fail_next_delete = True
+    try:
+        gold_vectors.run(spark, chunks, videos, gold, pc)
+        raise AssertionError("the failing delete should surface")
+    except OSError:
+        pass
+
+    gold_vectors.run(spark, chunks, videos, gold, pc)
+    assert sorted(pc.deleted) == ["a:1", "b:0"]
+    assert set(pc.vectors) == {"a:0"}
+    assert pc.vectors["a:0"]["metadata"]["text"] == "a0 edited"
+    assert {(r.video_id, r.rev) for r in spark.read.format("delta").load(gold).collect()} == {("a", 2)}
