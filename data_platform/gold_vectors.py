@@ -1,7 +1,7 @@
 """Gold chunk embeddings: one Gemini vector per silver chunk, kept in Delta and mirrored to Pinecone.
 
 Incremental: only (video_id, rev, chunk_no) not yet embedded are sent to Gemini. Rows whose video/rev
-is gone from silver.chunks are deleted from Delta (MERGE) and from Pinecone. Each batch is upserted to
+is gone from silver.chunks are deleted from Pinecone, then from Delta (MERGE). Each batch is upserted to
 Pinecone before it is written to Delta, so a crash re-embeds that batch instead of losing it.
 """
 import json
@@ -82,15 +82,16 @@ def run(spark, chunks_path, videos_path, out_path, pc=None, resync=False):
     # shortcut: new rows are collected to the driver; fine for ~10k chunks, use mapInPandas or a stream past ~1M.
     rows = new.orderBy("video_id", "chunk_no").collect()
 
-    if removed:
-        DeltaTable.forPath(spark, out_path).alias("t").merge(silver.select(*KEYS).alias("s"), " AND ".join(f"t.{k} = s.{k}" for k in KEYS)) \
-            .whenNotMatchedBySourceDelete().execute()
     # a changed video keeps ids for chunk_no it still has (upserted over below); only ids that vanished are deleted
     stale = [_id(r.video_id, r.chunk_no) for r in removed]
     still_live = {_id(r.video_id, r.chunk_no) for r in rows}
     stale = [i for i in stale if i not in still_live]
+    # Pinecone first: if it fails, the Delta rows stay, so the next run finds the same stale ids and retries
     if pc and stale:
         pc.delete(stale)
+    if removed:
+        DeltaTable.forPath(spark, out_path).alias("t").merge(silver.select(*KEYS).alias("s"), " AND ".join(f"t.{k} = s.{k}" for k in KEYS)) \
+            .whenNotMatchedBySourceDelete().execute()
 
     schema = StructType(silver.schema.fields + [StructField("embedding", ArrayType(FloatType()))])
     upserted = 0
