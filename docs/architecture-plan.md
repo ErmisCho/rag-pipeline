@@ -1,0 +1,33 @@
+# RAG Pipeline and Gist Data Platform architecture plan
+
+The repository supports two workloads. Documentation Helper ingests and answers questions about documents. The Gist data platform turns a video library into analytics tables and a transcript index. Both expose HTTP endpoints through the same FastAPI process in the current Compose deployment. The [Groma map](../groma/index.md) models that runtime and its dependencies. Its [draft records](../groma/drafts/) link the proposals below to the affected parts of the map.
+
+Open the interactive map from the repository root with Groma 0.8.0. On another machine, restore the pinned scanner plugins before opening it.
+
+```powershell
+npx --yes --package=groma.md@0.8.0 groma plugin install
+npx --yes --package=groma.md@0.8.0 groma web
+```
+
+## Current architecture
+
+| Workload | Runtime and data flow | Source |
+| --- | --- | --- |
+| Document intake | Streamlit or an API client submits `/ingest` or `/crawl`. FastAPI records the queued job in Redis and publishes a durable RabbitMQ message. The worker crawls through Tavily when needed, cleans and chunks text, then embeds and indexes it in the document Pinecone index configured by `INDEX_NAME`. Redis tracks status for `/jobs/{job_id}`. The worker retries processing and RabbitMQ dead-letters exhausted deliveries. | [Compose](../docker-compose.yml), [API](../api/main.py), [worker](../backend/worker.py), [ingestion](../backend/ingestion.py) |
+| Document retrieval and answers | `/search` returns document matches. `/ask` selects evidence, retries retrieval when needed, and returns generated answers with citations or a low-evidence fallback. Provider settings allow Ollama or Gemini. | [API](../api/main.py), [retrieval](../backend/core.py), [selection](../backend/selection.py) |
+| Gist batch and analytics | Local Airflow schedules sequential Spark jobs. Bronze reads Postgres through JDBC and appends unseen revisions. Fabric uses a scheduled Copy activity to overwrite its Bronze snapshot. Both run the Scala Silver video merge and validation, PySpark transcript chunking, and Gold fact, dimension, and topic jobs. Fabric exposes the four Gold star tables through Power BI Direct Lake. | [Airflow DAG](../data_platform/airflow/dags/gist_platform.py), [Silver job](../data_platform/scala/src/main/scala/SilverVideos.scala), [Gold job](../data_platform/gold.py), [Fabric setup](../docs/fabric-setup.md) |
+| Gist transcript retrieval | Gold vectors embed new `(video_id, rev, chunk_no)` keys with Gemini, store embeddings in Delta, and update the Pinecone `gist-videos` index. When Gist calls `POST /videos/search`, FastAPI embeds the question and returns ranked chunk snippets with metadata. Gist owns the downstream answer experience. | [Vector job](../data_platform/gold_vectors.py), [Gemini client](../data_platform/gemini.py), [API](../api/main.py), [platform README](../data_platform/README.md) |
+
+The repository's [architecture decisions](architecture-decisions.md) cover the trade-offs behind the current design. The demo baseline documented in the platform README is 30 videos, 2,099 indexed chunks and 768-dimensional vectors. Its 20-question chunking evaluation used Ollama and provides a fixed-chunking baseline. Compare Gemini serving quality separately if the embedding setup changes.
+
+## Proposed sequence
+
+| Order | Change and files | Acceptance check |
+| --- | --- | --- |
+| 1 | **Make transcript deletion recoverable.** `gold_vectors.run` currently removes Delta rows before deleting the corresponding stale Pinecone IDs. A failure at that point can erase the next run's evidence for deletion. Preserve that evidence until Pinecone acknowledges the delete, using the existing stable `video_id:chunk_no` IDs and serial execution. [Vector job](../data_platform/gold_vectors.py) | In the existing Spark test harness, fail the first Pinecone delete, rerun Gold vectors, and confirm the same stale IDs are retried and removed. Also exercise revision updates so retained chunk IDs resolve to the new revision. Repeat against an isolated Pinecone index before deployment. |
+| 2 | **Verify the video embedding contract at the write and read paths.** Record the model and normalized 768-dimensional vector format used by Gold vectors and `/videos/search`, including the complementary `RETRIEVAL_DOCUMENT` and `RETRIEVAL_QUERY` task types. Exercise the serving route against the index written by the batch job. Adopt a separately built index for a future incompatible embedding change so the query model and selected index can switch together. [Batch embeddings](../data_platform/gemini.py), [vector job](../data_platform/gold_vectors.py), [API](../api/main.py) | A known transcript indexed by the batch job is returned with its expected video ID, chunk number, and snippet through the real HTTP route. The test verifies both embedding request configurations and uses an isolated Pinecone index for the deployment smoke check. |
+| 3 | **Keep Gold facts joinable across capped batches.** Complete existing [TASK-7](../backlog/tasks/task-7%20-%20Keep-dim_channel-rows-still-referenced-by-facts-gold-P2.md). Keep channel dimension rows while retained facts reference them. This can run independently of the transcript changes. [Gold job](../data_platform/gold.py) | In a capped-batch Spark regression, defer a video's channel update to the next run. Check that the fact-to-channel join has no missing matches after either run. |
+
+Keep the current local Airflow and Fabric execution paths for this work. Use `uv run python -m pytest --fast` for the API baseline and `docker compose run --rm test` from `data_platform/` for the Spark and Delta checks. Use disposable data for failure injection. For a deployment check, a platform operator should run `gist_daily`, query `/videos/search` through an isolated index, and verify the Gold report joins. Reuse the repo's existing [Fabric deployment workflow](../.github/workflows/data-platform.yml) and follow [TASK-2](../backlog/tasks/task-2%20-%20Verify-gist_env-shows-0.1.2-and-gist_daily-runs-green-without-workspace-default.md) for the recorded Fabric acceptance work.
+
+Fabric library deployment identity and notebook Git integration already have [TASK-3](../backlog/tasks/task-3%20-%20Replace-the-client-secret-with-GitHub-OIDC-workload-identity-federation.md) and [TASK-8](../backlog/tasks/task-8%20-%20Notebook-metadata-in-Git-Fabric-Git-integration-or-fabric-cicd.md). Revisit CDC when daily freshness is measured against a tighter requirement. Treat production access controls for the document application as separate work if it will serve shared users.

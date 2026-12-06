@@ -32,8 +32,8 @@ def test_topic_name_uses_nearest_titles_and_retries_duplicates(monkeypatch):
     assert gold.name_topic(rows, [0.0], {"existing name", "existing name 2"}) == "Existing Name 3"
 
 
-def video(id, day, kind, loaded=T0):
-    return (id, f"{kind} {id}", "ch", 60, False, "lesson", ["point"],
+def video(id, day, kind, loaded=T0, channel="ch"):
+    return (id, f"{kind} {id}", channel, 60, False, "lesson", ["point"],
             datetime.fromisoformat(day + "T12:00:00"), None, 1, loaded)
 
 
@@ -89,6 +89,27 @@ def test_batch_cap_resumes_within_the_same_silver_load(spark, tmp_path, monkeypa
     second = go(spark, tmp_path)
     assert "processed 1 videos" in second and "videos embedded 1" in second
     assert {r.video_id for r in table(spark, tmp_path, "fact_video_added").collect()} == {"a1", "b1", "z1"}
+
+
+def test_batch_cap_keeps_channel_referenced_by_pending_fact(spark, tmp_path, monkeypatch):
+    add(spark, tmp_path, [video("a1", "2026-10-01", "alpha"),
+                         video("b1", "2026-10-02", "beta", channel="Old channel")])
+    go(spark, tmp_path)
+    silver = DeltaTable.forPath(spark, str(tmp_path / "silver"))
+    silver.update(set={"rev": "2", "_loaded_at": "TIMESTAMP '2026-11-02 00:00:00'"})
+    silver.update("id = 'b1'", {"channel": "'New channel'"})
+    monkeypatch.setenv("GOLD_MAX_BATCH", "1")
+
+    assert "processed 1 videos" in go(spark, tmp_path)
+    facts = table(spark, tmp_path, "fact_video_added").where("video_id = 'b1'")
+    channels = table(spark, tmp_path, "dim_channel")
+    assert [row.channel for row in facts.join(channels, "channel_key").collect()] == ["Old channel"]
+
+    assert "processed 1 videos" in go(spark, tmp_path)
+    facts = table(spark, tmp_path, "fact_video_added").where("video_id = 'b1'")
+    channels = table(spark, tmp_path, "dim_channel")
+    assert [row.channel for row in facts.join(channels, "channel_key").collect()] == ["New channel"]
+    assert not channels.where("channel = 'Old channel'").take(1)
 
 
 def test_video_deleted_from_silver_is_removed_from_facts(spark, tmp_path):

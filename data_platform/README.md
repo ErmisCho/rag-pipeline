@@ -71,7 +71,26 @@ docker compose run --rm test
 
 The [Data platform workflow](../.github/workflows/data-platform.yml) runs the Scala rule tests during the image build and runs the same Compose pytest suite with a throwaway Postgres and fake Gemini and Pinecone calls. After tests pass, it packages the wheel and jar as `fabric-libs`.
 
-For search, set up the root `.env` from `.env.example` with the API's Gemini and demo Pinecone keys plus the RabbitMQ settings required by the root Compose file. From the repository root, run `docker compose up -d --build api`. Point the Gist test service at the API with `GIST_PLATFORM_URL=http://host.docker.internal:8000` on Docker Desktop. Gist calls `POST /videos/search` when configured and falls back to word overlap if platform retrieval is unavailable (Gist Desktop PR #81). The [demo script](../docs/demo-script.md) includes a curl request.
+### Demo search API and Gist Ask
+
+Set up the repository root `.env` from `.env.example` with the API's Gemini and demo Pinecone keys and RabbitMQ settings. From the repository root, run `./scripts/start-search.ps1`. It starts the API with Docker Compose, waits for `/health`, then prints the hit count for item 4 of the [demo script](../docs/demo-script.md). Expect `Demo search hits: 5`.
+
+The running `gist-test` project uses the Gist Desktop `docker-compose.yml` and publishes its `api` service on port `8003`. From the directory holding that Compose file, apply the following override to the API service. Compose keeps the base service settings and passes the platform URL into the recreated container.
+
+```powershell
+@'
+services:
+  api:
+    environment:
+      GIST_PLATFORM_URL: http://host.docker.internal:8000
+'@ | docker compose -p gist-test -f docker-compose.yml -f - up -d --no-deps --force-recreate api
+```
+
+Repeat the override when recreating the Gist API for the demo. Open [Gist](http://localhost:8003), select **Ask about me**, ask the Anthropic question from item 4, and show the sources. Gist uses word overlap when platform retrieval is unavailable. From this repository's root, confirm a successful platform request immediately after asking.
+
+```powershell
+docker compose logs --since 2m api 2>&1 | Select-String '"POST /videos/search HTTP/[^"]+" 200'
+```
 
 ## Results (2026-12-01 and 2026-12-02)
 

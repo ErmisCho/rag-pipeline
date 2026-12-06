@@ -1,0 +1,52 @@
+{
+  "scanners": [
+    {
+      "id": "python",
+      "source": "@groma/scanner-python@0.2.3",
+      "include": [
+        "**/*.py",
+        "**/pyproject.toml",
+        "**/setup.cfg",
+        "**/requirements.txt"
+      ],
+      "exclude": [
+        ".venv/",
+        "venv/",
+        "__pycache__/",
+        "test/",
+        "tests/",
+        "test_*.py",
+        "*_test.py",
+        "conftest.py",
+        "build/",
+        "dist/"
+      ]
+    },
+    {
+      "id": "scala",
+      "source": "@groma/scanner-scala@0.1.2",
+      "include": [
+        "**/*.scala"
+      ],
+      "exclude": [
+        "target/",
+        "project/",
+        ".bloop/",
+        ".metals/",
+        "src/test/"
+      ]
+    }
+  ],
+  "workSources": [],
+  "exclude": [
+    "/tests/",
+    "/scripts/",
+    "/data_platform/tests/",
+    "/data_platform/scala/src/test/",
+    "**/__init__.py",
+    "/data_platform/eval_chunking.py",
+    "/data_platform/fabric/deploy.py",
+    "/backend/logger.py"
+  ],
+  "webHost": "127.0.0.1"
+}
